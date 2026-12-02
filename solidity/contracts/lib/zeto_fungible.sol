@@ -302,6 +302,8 @@ abstract contract ZetoFungible is ZetoLockable, ReentrancyGuardUpgradeable {
 
         // ---- Interactions ----
         _collectDeposit(amount);
+
+        emitDepositEvent(amount, outputs, proof, data);
     }
 
     /**
@@ -410,6 +412,35 @@ abstract contract ZetoFungible is ZetoLockable, ReentrancyGuardUpgradeable {
         // tests built before the CEI reorder. Event emission is a pure
         // log and does not affect security; the nullifier state was
         // already committed above.
+        emitWithdrawEvent(amount, inputs, output, proof, data);
+    }
+
+    /**
+     * @dev Called by {deposit} after {_collectDeposit}. {_mint} has already
+     *      emitted {UTXOMint}, so the default does nothing. Override it to
+     *      emit a supplementary deposit event. It runs after an external
+     *      call, so an override must only emit events.
+     */
+    function emitDepositEvent(
+        uint256 amount,
+        uint256[] calldata outputs,
+        bytes calldata proof,
+        bytes calldata data
+    ) internal virtual {}
+
+    /**
+     * @dev Called by {withdraw} after the ERC-20 transfer. The default emits
+     *      {UTXOWithdraw}, so an override must call `super.emitWithdrawEvent`
+     *      to keep it. It runs after an external call, so an override must
+     *      only emit events.
+     */
+    function emitWithdrawEvent(
+        uint256 amount,
+        uint256[] calldata inputs,
+        uint256 output,
+        bytes calldata /* proof */,
+        bytes calldata data
+    ) internal virtual {
         emit UTXOWithdraw(amount, inputs, output, msg.sender, data);
     }
 
