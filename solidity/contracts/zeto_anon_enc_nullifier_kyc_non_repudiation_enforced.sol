@@ -22,6 +22,7 @@ import {Zeto_AnonNullifier} from "./zeto_anon_nullifier.sol";
 import {ZetoCommonStorage} from "./lib/zeto_common.sol";
 import {Registry} from "./lib/registry.sol";
 import {ComplianceRootRegistry} from "./lib/compliance_root_registry.sol";
+import {BabyJubKey} from "./lib/babyjubjub_key.sol";
 import {IZetoLockableCapability} from "./lib/interfaces/IZetoLockableCapability.sol";
 
 /// @title A Zeto based enforced fungible token with KYC, compliance, non-repudiation, and seizure
@@ -137,41 +138,6 @@ contract Zeto_AnonEncNullifierKycNonRepudiationEnforced is
         _s().transferFacet = facet;
     }
 
-    /// @dev BabyJubJub is defined over the BN254 scalar field, which is also the
-    ///   field the generated Groth16 verifiers accept public signals in.
-    uint256 private constant BABYJUB_FIELD =
-        21888242871839275222246405745257275088548364400416034343698204186575808495617;
-    uint256 private constant BABYJUB_A = 168700;
-    uint256 private constant BABYJUB_D = 168696;
-
-    /// @dev Reverts unless `key` is usable as an authority key in a proof.
-    ///   Mirrors circomlib's `BabyCheck` plus the `xIsZero === 0` constraint the
-    ///   AENKNR-E circuits apply to both authority keys, and additionally bounds
-    ///   each coordinate by the field, because a coordinate at or above it is
-    ///   rejected by the verifiers' own `checkField`. Storing a key that fails
-    ///   any of these makes every transfer, deposit, withdraw and forcedTransfer
-    ///   unprovable; for the enforcer that state is irreversible, because
-    ///   `setEnforcer` is set-once.
-    function _requireValidBabyJubKey(uint256[2] memory key) private pure {
-        uint256 x = key[0];
-        uint256 y = key[1];
-        if (x == 0 || x >= BABYJUB_FIELD || y >= BABYJUB_FIELD) {
-            revert InvalidBabyJubKey(x, y);
-        }
-        uint256 x2 = mulmod(x, x, BABYJUB_FIELD);
-        uint256 y2 = mulmod(y, y, BABYJUB_FIELD);
-        // a * x2 + y2 == 1 + d * x2 * y2
-        uint256 lhs = addmod(mulmod(BABYJUB_A, x2, BABYJUB_FIELD), y2, BABYJUB_FIELD);
-        uint256 rhs = addmod(
-            1,
-            mulmod(BABYJUB_D, mulmod(x2, y2, BABYJUB_FIELD), BABYJUB_FIELD),
-            BABYJUB_FIELD
-        );
-        if (lhs != rhs) {
-            revert InvalidBabyJubKey(x, y);
-        }
-    }
-
     /**
      * @dev Set the arbiter BabyJubJub public key that every proof encrypts an
      *      authority stream to. Replaceable, and each change bumps the key id
@@ -185,7 +151,7 @@ contract Zeto_AnonEncNullifierKycNonRepudiationEnforced is
      * Emits {ArbiterUpdated}.
      */
     function setArbiter(uint256[2] memory newKey) public onlyOwner {
-        _requireValidBabyJubKey(newKey);
+        BabyJubKey.requireValid(newKey);
         AENKNREStorage.Layout storage s = _s();
         s.arbiterPub = newKey;
         s.arbiterKeyId++;
@@ -209,7 +175,7 @@ contract Zeto_AnonEncNullifierKycNonRepudiationEnforced is
         if (s.enforcerSet) {
             revert EnforcerAlreadySet();
         }
-        _requireValidBabyJubKey(newKey);
+        BabyJubKey.requireValid(newKey);
         s.enforcerPub = newKey;
         s.enforcerSet = true;
         emit EnforcerSet(newKey);
