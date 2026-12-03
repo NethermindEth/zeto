@@ -172,6 +172,19 @@ describe("ZetoFungibleClawbackNullifier", function () {
       ).to.equal(1n);
     });
 
+    it("reverts ClawbackAuthorityNotSet until the authority is set", async function () {
+      await expect(
+        zeto.requireClawbackAuthoritySet(),
+      ).to.be.revertedWithCustomError(zeto, "ClawbackAuthorityNotSet");
+
+      const key = newKey();
+      await (await zeto.setClawbackAuthority(key)).wait();
+      const [keyId, stored] = await zeto.requireClawbackAuthoritySet();
+      expect(keyId).to.equal(1n);
+      expect(stored[0]).to.equal(key[0]);
+      expect(stored[1]).to.equal(key[1]);
+    });
+
     it("rejects a non-owner and an unusable key", async function () {
       await expect(zeto.connect(other).setClawbackAuthority(newKey()))
         .to.be.revertedWithCustomError(zeto, "OwnableUnauthorizedAccount")
@@ -323,6 +336,188 @@ describe("ZetoFungibleClawbackNullifier", function () {
     });
   });
 
+  describe("forced transfer", function () {
+    // The storage contract's errors, which bubble up through the token.
+    let storage: any;
+    // Separate from the transfer verifier, so a test can fail one alone.
+    let forcedVerifier: any;
+
+    before(async function () {
+      storage = await ethers.getContractAt(
+        "NullifierStorage",
+        ethers.ZeroAddress,
+      );
+    });
+
+    beforeEach(async function () {
+      forcedVerifier = await (
+        await ethers.getContractFactory("MockVerifier")
+      ).deploy();
+    });
+
+    async function seize(
+      clawbackNullifiers: bigint[],
+      outputs: bigint[] = [fresh(), 0n],
+      seizureRoot = root,
+    ) {
+      return zeto.forcedTransfer(
+        1n,
+        outputs,
+        proof(seizureRoot, clawbackNullifiers),
+        "0x",
+      );
+    }
+
+    async function enableSeizure() {
+      await (await zeto.setClawbackAuthority(newKey())).wait();
+      await (
+        await zeto.setForcedTransferVerifier(forcedVerifier.target)
+      ).wait();
+    }
+
+    it("sets the forced-transfer verifier once, from the owner only", async function () {
+      expect(await zeto.getForcedTransferVerifier()).to.equal(
+        ethers.ZeroAddress,
+      );
+      await expect(
+        zeto.connect(other).setForcedTransferVerifier(verifier.target),
+      )
+        .to.be.revertedWithCustomError(zeto, "OwnableUnauthorizedAccount")
+        .withArgs(other.address);
+      await expect(
+        zeto.setForcedTransferVerifier(ethers.ZeroAddress),
+      ).to.be.revertedWithCustomError(zeto, "ZeroVerifierAddress");
+      expect(await zeto.getForcedTransferVerifier()).to.equal(
+        ethers.ZeroAddress,
+      );
+
+      await expect(zeto.setForcedTransferVerifier(verifier.target))
+        .to.emit(zeto, "ForcedTransferVerifierSet")
+        .withArgs(verifier.target);
+      expect(await zeto.getForcedTransferVerifier()).to.equal(verifier.target);
+      await expect(
+        zeto.setForcedTransferVerifier(other.address),
+      ).to.be.revertedWithCustomError(zeto, "ForcedTransferVerifierAlreadySet");
+      expect(await zeto.getForcedTransferVerifier()).to.equal(verifier.target);
+    });
+
+    it("reverts ForcedTransferVerifierNotSet until the verifier is set", async function () {
+      await (await zeto.setClawbackAuthority(newKey())).wait();
+      const n = fresh();
+      await expect(seize([n, 0n])).to.be.revertedWithCustomError(
+        zeto,
+        "ForcedTransferVerifierNotSet",
+      );
+
+      await (await zeto.setForcedTransferVerifier(verifier.target)).wait();
+      await (await seize([n, 0n])).wait();
+      expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
+    });
+
+    it("rejects a non-owner", async function () {
+      await enableSeizure();
+      const n = fresh();
+      await expect(
+        zeto
+          .connect(other)
+          .forcedTransfer(1n, [fresh(), 0n], proof(root, [n, 0n]), "0x"),
+      )
+        .to.be.revertedWithCustomError(zeto, "OwnableUnauthorizedAccount")
+        .withArgs(other.address);
+      expect(await zeto.clawbackNullifierSpent(n)).to.be.false;
+    });
+
+    it("rejects an unset authority and an unregistered key ID before decoding the proof", async function () {
+      await (await zeto.setForcedTransferVerifier(verifier.target)).wait();
+      // "0x" does not decode, so each revert comes from the key checks.
+      await expect(
+        zeto.forcedTransfer(1n, [fresh(), 0n], "0x", "0x"),
+      ).to.be.revertedWithCustomError(zeto, "ClawbackAuthorityNotSet");
+
+      await (await zeto.setClawbackAuthority(newKey())).wait();
+      for (const keyId of [0n, 2n]) {
+        await expect(zeto.forcedTransfer(keyId, [fresh(), 0n], "0x", "0x"))
+          .to.be.revertedWithCustomError(zeto, "UnknownAuthorityKey")
+          .withArgs(keyId);
+      }
+    });
+
+    it("records the clawback nullifiers, pads and creates the outputs", async function () {
+      await enableSeizure();
+      const n = fresh();
+      const output = fresh();
+      // The harness circuit takes two outputs, so one output passes only
+      // once padded.
+      await expect(seize([n, 0n], [output]))
+        .to.emit(zeto, "UTXOTransfer")
+        .withArgs([n, 0n], [output], owner.address, "0x");
+
+      expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
+      expect(await zeto.clawbackNullifierSpent(0n)).to.be.false;
+      await expect(seize([fresh(), 0n], [output, 0n]))
+        .to.be.revertedWithCustomError(storage, "UTXOAlreadyOwned")
+        .withArgs(output);
+    });
+
+    it("rejects an unknown root", async function () {
+      await enableSeizure();
+      const n = fresh();
+      const badRoot = fresh();
+      await expect(seize([n, 0n], [fresh(), 0n], badRoot))
+        .to.be.revertedWithCustomError(storage, "UTXORootNotFound")
+        .withArgs(badRoot);
+      expect(await zeto.clawbackNullifierSpent(n)).to.be.false;
+    });
+
+    it("rejects a clawback nullifier repeated within one call", async function () {
+      await enableSeizure();
+      const n = fresh();
+      await expect(seize([n, n]))
+        .to.be.revertedWithCustomError(zeto, "ClawbackNullifierAlreadySpent")
+        .withArgs(n);
+      expect(await zeto.clawbackNullifierSpent(n)).to.be.false;
+    });
+
+    it("rejects a note the owner has spent, and an owner spend of a seized note", async function () {
+      await enableSeizure();
+      const spentByOwner = fresh();
+      await (await transfer([spentByOwner, 0n])).wait();
+      await expect(seize([spentByOwner, 0n]))
+        .to.be.revertedWithCustomError(zeto, "ClawbackNullifierAlreadySpent")
+        .withArgs(spentByOwner);
+
+      const seized = fresh();
+      await (await seize([seized, 0n])).wait();
+      await expect(transfer([seized, 0n]))
+        .to.be.revertedWithCustomError(zeto, "ClawbackNullifierAlreadySpent")
+        .withArgs(seized);
+      await expect(seize([seized, 0n]))
+        .to.be.revertedWithCustomError(zeto, "ClawbackNullifierAlreadySpent")
+        .withArgs(seized);
+    });
+
+    it("rolls the records back when the proof fails", async function () {
+      await enableSeizure();
+      const n = fresh();
+      const output = fresh();
+      // Only the forced-transfer verifier rejects; the transfer verifier
+      // still accepts.
+      await (await forcedVerifier.setResult(false)).wait();
+      await expect(seize([n, 0n], [output, 0n])).to.be.revertedWithCustomError(
+        zeto,
+        "InvalidProof",
+      );
+      expect(await zeto.clawbackNullifierSpent(n)).to.be.false;
+
+      // The same call, output included, succeeds once the forced-transfer
+      // verifier accepts, even with the transfer verifier rejecting.
+      await (await forcedVerifier.setResult(true)).wait();
+      await (await verifier.setResult(false)).wait();
+      await (await seize([n, 0n], [output, 0n])).wait();
+      expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
+    });
+  });
+
   describe("locking", function () {
     it("createLock reverts LockingNotSupported", async function () {
       const createArgs = AbiCoder.defaultAbiCoder().encode(
@@ -365,5 +560,10 @@ describe("ZetoFungibleClawbackNullifier", function () {
     expect(await read(entry)).to.equal(0n);
     await (await transfer([n, 0n])).wait();
     expect(await read(entry)).to.equal(1n);
+
+    // The forced-transfer verifier follows the spent mapping.
+    expect(await read(STORAGE_SLOT + 4n)).to.equal(0n);
+    await (await zeto.setForcedTransferVerifier(verifier.target)).wait();
+    expect(await read(STORAGE_SLOT + 4n)).to.equal(BigInt(verifier.target));
   });
 });

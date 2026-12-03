@@ -25,11 +25,16 @@ import {Zeto_AnonNullifier} from "../zeto_anon_nullifier.sol";
 /// @notice Composes {ZetoFungibleClawbackNullifier} onto {Zeto_AnonNullifier}
 ///   for unit tests. Its transfer proofs are the {Zeto_AnonNullifier}
 ///   encoding `(root, proof)` followed by the clawback nullifiers as a
-///   `uint256[]`.
+///   `uint256[]`, and so are its forced-transfer proofs, whose circuit it
+///   models as taking exactly two outputs.
 contract ZetoFungibleClawbackNullifierHarness is
     Zeto_AnonNullifier,
     ZetoFungibleClawbackNullifier
 {
+    /// @dev Thrown by {forcedTransfer} when the outputs do not reach the
+    ///   circuit padded to its two slots.
+    error UnpaddedOutputs(uint256 length);
+
     function initialize(
         string calldata name,
         string calldata symbol,
@@ -56,6 +61,14 @@ contract ZetoFungibleClawbackNullifierHarness is
         bytes calldata data
     ) public override(ZetoFungible, ZetoFungibleClawbackNullifier) {
         super.withdraw(amount, inputs, output, proof, data);
+    }
+
+    function requireClawbackAuthoritySet()
+        external
+        view
+        returns (uint256, uint256[2] memory)
+    {
+        return _requireClawbackAuthoritySet();
     }
 
     /// @notice Calls the locked-transfer hook, which `spendLock` reaches only
@@ -123,6 +136,43 @@ contract ZetoFungibleClawbackNullifierHarness is
         (, , , nullifiers) = abi.decode(
             proof,
             (uint256, Commonlib.Proof, uint256[], uint256[])
+        );
+    }
+
+    function _constructForcedTransferPublicInputs(
+        uint256[] memory outputs,
+        bytes calldata proof
+    )
+        internal
+        pure
+        override
+        returns (
+            uint256[] memory publicInputs,
+            Commonlib.Proof memory proofStruct,
+            uint256[] memory clawbackNullifiers,
+            uint256 root
+        )
+    {
+        if (outputs.length != 2) {
+            revert UnpaddedOutputs(outputs.length);
+        }
+        (root, proofStruct, clawbackNullifiers) = abi.decode(
+            proof,
+            (uint256, Commonlib.Proof, uint256[])
+        );
+        publicInputs = outputs;
+    }
+
+    function _emitForcedTransferEvent(
+        uint256[] calldata outputs,
+        bytes calldata proof,
+        bytes calldata data
+    ) internal override {
+        emit UTXOTransfer(
+            _clawbackNullifiersOfTransfer(proof),
+            outputs,
+            msg.sender,
+            data
         );
     }
 }

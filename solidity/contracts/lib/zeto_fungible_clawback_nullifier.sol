@@ -14,9 +14,11 @@
 pragma solidity ^0.8.27;
 
 import {AuthorityKeys} from "./authority_keys.sol";
+import {Commonlib} from "./common/common.sol";
 import {IZetoClawback} from "./interfaces/IZetoClawback.sol";
 import {IZetoLockableCapability} from "./interfaces/IZetoLockableCapability.sol";
 import {IZetoNullifierStorageView} from "./interfaces/IZetoNullifierStorageView.sol";
+import {IGroth16Verifier} from "./interfaces/IZetoVerifier.sol";
 import {ZetoCommonStorage} from "./zeto_common.sol";
 import {ZetoFungibleNullifier} from "./zeto_fungible_nullifier.sol";
 
@@ -31,6 +33,11 @@ import {ZetoFungibleNullifier} from "./zeto_fungible_nullifier.sol";
 ///   The derived token decodes the clawback nullifiers from the same proof
 ///   bytes it builds the public inputs from, through
 ///   {_clawbackNullifiersOfTransfer} and {_clawbackNullifiersOfWithdraw}.
+///
+///   {forcedTransfer} spends notes under their clawback nullifiers alone,
+///   through the same record. The derived token builds its public inputs
+///   with {_constructForcedTransferPublicInputs} and emits its event with
+///   {_emitForcedTransferEvent}.
 abstract contract ZetoFungibleClawbackNullifier is
     ZetoFungibleNullifier,
     IZetoClawback
@@ -50,6 +57,74 @@ abstract contract ZetoFungibleClawbackNullifier is
         }
         uint256 keyId = keys.add(newKey);
         emit ClawbackAuthorityUpdated(newKey, keyId);
+    }
+
+    function setForcedTransferVerifier(
+        IGroth16Verifier verifier
+    ) external onlyOwner {
+        if (address(verifier) == address(0)) {
+            revert ZeroVerifierAddress();
+        }
+        ZetoFungibleClawbackNullifierStorage.Layout
+            storage $ = ZetoFungibleClawbackNullifierStorage.layout();
+        if (address($.forcedTransferVerifier) != address(0)) {
+            revert ForcedTransferVerifierAlreadySet();
+        }
+        $.forcedTransferVerifier = verifier;
+        emit ForcedTransferVerifierSet(address(verifier));
+    }
+
+    function getForcedTransferVerifier()
+        external
+        view
+        returns (IGroth16Verifier)
+    {
+        return
+            ZetoFungibleClawbackNullifierStorage.layout().forcedTransferVerifier;
+    }
+
+    function forcedTransfer(
+        uint256 clawbackKeyId,
+        uint256[] calldata outputs,
+        bytes calldata proof,
+        bytes calldata data
+    ) external onlyOwner {
+        ZetoFungibleClawbackNullifierStorage.Layout
+            storage $ = ZetoFungibleClawbackNullifierStorage.layout();
+        IGroth16Verifier verifier = $.forcedTransferVerifier;
+        if (address(verifier) == address(0)) {
+            revert ForcedTransferVerifierNotSet();
+        }
+        _requireClawbackAuthoritySet();
+        // Reverts for an ID no key is registered under.
+        $.clawbackAuthorities.get(clawbackKeyId);
+
+        validateOutputs(outputs);
+        (, uint256[] memory paddedOutputs) = checkAndPadCommitments(
+            new uint256[](0),
+            outputs
+        );
+        (
+            uint256[] memory publicInputs,
+            Commonlib.Proof memory proofStruct,
+            uint256[] memory clawbackNullifiers,
+            uint256 root
+        ) = _constructForcedTransferPublicInputs(paddedOutputs, proof);
+        validateRoot(root);
+        _spendClawbackNullifiers(clawbackNullifiers);
+        if (
+            !verifier.verify(
+                proofStruct.pA,
+                proofStruct.pB,
+                proofStruct.pC,
+                publicInputs
+            )
+        ) {
+            revert InvalidProof();
+        }
+        processOutputs(paddedOutputs);
+
+        _emitForcedTransferEvent(outputs, proof, data);
     }
 
     function clawbackNullifierSpent(uint256 n) public view returns (bool) {
@@ -133,6 +208,23 @@ abstract contract ZetoFungibleClawbackNullifier is
         }
     }
 
+    /// @dev Returns the current clawback authority key and its ID for a proof
+    ///   path to inject. Reverts with {ClawbackAuthorityNotSet} when no key is
+    ///   set.
+    function _requireClawbackAuthoritySet()
+        internal
+        view
+        returns (uint256 keyId, uint256[2] memory key)
+    {
+        (keyId, key) = ZetoFungibleClawbackNullifierStorage
+            .layout()
+            .clawbackAuthorities
+            .current();
+        if (keyId == 0) {
+            revert ClawbackAuthorityNotSet();
+        }
+    }
+
     /// @dev Returns the clawback nullifiers a {transfer} proof publishes, one
     ///   per input slot.
     function _clawbackNullifiersOfTransfer(
@@ -144,6 +236,31 @@ abstract contract ZetoFungibleClawbackNullifier is
     function _clawbackNullifiersOfWithdraw(
         bytes calldata proof
     ) internal view virtual returns (uint256[] memory);
+
+    /// @dev Returns the public inputs and proof points of a {forcedTransfer}
+    ///   proof, the clawback nullifiers it publishes, one per input slot, and
+    ///   the commitment tree root it proves the seized notes against.
+    ///   `outputs` is padded to the circuit's output count.
+    function _constructForcedTransferPublicInputs(
+        uint256[] memory outputs,
+        bytes calldata proof
+    )
+        internal
+        view
+        virtual
+        returns (
+            uint256[] memory publicInputs,
+            Commonlib.Proof memory proofStruct,
+            uint256[] memory clawbackNullifiers,
+            uint256 root
+        );
+
+    /// @dev Emits the event for a completed {forcedTransfer}.
+    function _emitForcedTransferEvent(
+        uint256[] calldata outputs,
+        bytes calldata proof,
+        bytes calldata data
+    ) internal virtual;
 }
 
 /// @dev ERC-7201 (`erc7201:zeto.storage.ZetoFungibleClawbackNullifier`).
@@ -151,6 +268,7 @@ library ZetoFungibleClawbackNullifierStorage {
     struct Layout {
         AuthorityKeys.Set clawbackAuthorities;
         mapping(uint256 nullifier => bool) spent;
+        IGroth16Verifier forcedTransferVerifier;
     }
 
     // keccak256(abi.encode(uint256(keccak256("zeto.storage.ZetoFungibleClawbackNullifier")) - 1)) & ~bytes32(uint256(0xff))

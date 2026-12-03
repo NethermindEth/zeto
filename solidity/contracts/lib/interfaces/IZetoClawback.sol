@@ -13,6 +13,8 @@
 // limitations under the License.
 pragma solidity ^0.8.27;
 
+import {IGroth16Verifier} from "./IZetoVerifier.sol";
+
 /// @title The clawback surface of a Zeto token whose notes a clawback authority can seize
 /// @dev Every spend of a note publishes two nullifiers: the owner nullifier,
 ///   which only the owner can derive, and the clawback nullifier, which both
@@ -21,6 +23,19 @@ pragma solidity ^0.8.27;
 interface IZetoClawback {
     /// @dev Thrown by {setClawbackAuthority} once a clawback authority is set.
     error ClawbackAuthorityAlreadySet();
+
+    /// @dev Thrown by {setForcedTransferVerifier} for the zero address.
+    error ZeroVerifierAddress();
+
+    /// @dev Thrown by {setForcedTransferVerifier} once a verifier is set.
+    error ForcedTransferVerifierAlreadySet();
+
+    /// @dev Thrown by {forcedTransfer} until a verifier is set.
+    error ForcedTransferVerifierNotSet();
+
+    /// @dev Thrown by proof paths that need the clawback authority key, such
+    ///   as {forcedTransfer}, until one is set.
+    error ClawbackAuthorityNotSet();
 
     /// @dev Thrown when a call carries a clawback nullifier that is already
     ///   recorded, including one repeated within the same call.
@@ -36,6 +51,10 @@ interface IZetoClawback {
     /// @param keyId The ID `newKey` is registered under.
     event ClawbackAuthorityUpdated(uint256[2] newKey, uint256 keyId);
 
+    /// @dev Emitted when the verifier for {forcedTransfer} proofs is set.
+    /// @param verifier The forced-transfer Groth16 verifier.
+    event ForcedTransferVerifierSet(address indexed verifier);
+
     /// @dev Registers `newKey` as the clawback authority key. Can be called
     ///   once. Reverts with `InvalidBabyJubKey` for a key no proof could use,
     ///   and with {ClawbackAuthorityAlreadySet} on any later call.
@@ -43,6 +62,58 @@ interface IZetoClawback {
     ///   Emits a {ClawbackAuthorityUpdated} event.
     /// @param newKey The clawback authority BabyJubJub public key.
     function setClawbackAuthority(uint256[2] memory newKey) external;
+
+    /// @dev Registers the verifier for {forcedTransfer} proofs. Can be called
+    ///   once. Reverts with {ZeroVerifierAddress} for the zero address, and
+    ///   with {ForcedTransferVerifierAlreadySet} on any later call.
+    ///
+    ///   Emits a {ForcedTransferVerifierSet} event.
+    /// @param verifier The forced-transfer Groth16 verifier.
+    function setForcedTransferVerifier(IGroth16Verifier verifier) external;
+
+    /// @dev Gets the verifier for {forcedTransfer} proofs.
+    /// @return The verifier, or the zero address when none is set.
+    function getForcedTransferVerifier()
+        external
+        view
+        returns (IGroth16Verifier);
+
+    /// @dev Seizes notes by spending them under their clawback nullifiers and
+    ///   creating `outputs` in their place. Owner nullifiers are left
+    ///   unrecorded: the clawback nullifiers alone make the seized notes
+    ///   unspendable.
+    ///
+    ///   Executing a seizure requires two things and nothing else: the
+    ///   contract owner's account, because this function is owner-only, and
+    ///   the clawback authority's BabyJubJub private key, because the
+    ///   forced-transfer proof's only authorization is knowledge of the key
+    ///   behind the registered clawback authority public key. There is no
+    ///   third party: the proof carries no authorization hash and no
+    ///   signature, and its public inputs hold no per-seizure nonce and no
+    ///   deadline. Replay is bounded only by the clawback nullifiers that the
+    ///   call records. So whoever holds both the owner account and the
+    ///   clawback authority private key can seize any note that the
+    ///   forced-transfer circuit accepts, at any time.
+    ///   {setClawbackAuthority} is set-once, so only a UUPS upgrade can
+    ///   withdraw that capability.
+    ///
+    ///   Reverts with {ForcedTransferVerifierNotSet} until a verifier is set,
+    ///   with {ClawbackAuthorityNotSet} until a clawback authority is set,
+    ///   with `UnknownAuthorityKey` for a `clawbackKeyId` that is not
+    ///   registered, and with {ClawbackNullifierAlreadySpent} for a note that
+    ///   is already spent or seized.
+    /// @param clawbackKeyId The ID of the clawback authority key that
+    ///   authorizes the seizure.
+    /// @param outputs The new notes. Missing slots are padded with zero.
+    /// @param proof The token-specific encoding of the forced-transfer proof
+    ///   and the public inputs it publishes.
+    /// @param data Opaque data passed through to the emitted event.
+    function forcedTransfer(
+        uint256 clawbackKeyId,
+        uint256[] calldata outputs,
+        bytes calldata proof,
+        bytes calldata data
+    ) external;
 
     /// @dev Checks whether the clawback nullifier `n` is recorded.
     /// @param n The clawback nullifier.
