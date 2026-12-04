@@ -22,8 +22,9 @@
 // This module is the single declaration of that order. `public-signal-layout.js`
 // checks it against the compiled `.sym`, against the generated verifier's
 // `_pubSignals` arity and against `PI_LEN_*` in
-// `solidity/contracts/lib/aenknre_codec.sol`; the witness suites and the proving
-// suites index into it rather than counting positions by hand.
+// `solidity/contracts/lib/kyc_non_repudiation_freeze_clawback_codec.sol`; the
+// witness suites and the proving suites index into it rather than counting
+// positions by hand.
 //
 // It is a plain module rather than a mocha spec so that both kinds of suite can
 // require it.

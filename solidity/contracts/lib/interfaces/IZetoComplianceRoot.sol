@@ -13,11 +13,12 @@
 // limitations under the License.
 pragma solidity ^0.8.27;
 
-/// @title The compliance-root projection an enforced Zeto token publishes
+/// @title The compliance-root projection a freeze-enabled Zeto token publishes
 /// @author Kaleido, Inc.
 /// @dev The compliance tree records a status per identity, and its root is a
-///   public input to every enforced proof. A token exposes the current root so
-///   a prover can build against the same one the verifier will be given.
+///   public input to every compliance-checked proof. A token exposes the
+///   current root so a prover can build against the same one the verifier
+///   will be given.
 interface IZetoComplianceRoot {
     /// @dev Emitted when the compliance root moves. Proofs built against
     ///   `oldRoot` stop verifying at that point.

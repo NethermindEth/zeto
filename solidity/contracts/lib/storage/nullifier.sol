@@ -144,8 +144,8 @@ contract NullifierStorage is BaseStorage, IZetoNullifierStorageView {
     /// @dev {spent} cannot answer this, because a nullifier is not the UTXO
     ///      it spends and the commitments tree therefore has nothing to look
     ///      up. A token that tracks a second nullifier domain on top of this
-    ///      storage, such as the AENKNR-E enforcement nullifiers, combines
-    ///      this owner-domain answer with its own to report a spend status.
+    ///      storage, such as {ZetoFungibleClawbackNullifier}, combines this
+    ///      owner-domain answer with its own to report a spend status.
     function nullifierSpent(uint256 n) external view returns (bool) {
         return _nullifiers[n];
     }
