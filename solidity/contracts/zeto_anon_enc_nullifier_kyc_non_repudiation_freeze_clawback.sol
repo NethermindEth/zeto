@@ -55,8 +55,8 @@ contract Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback is
     /// @param credited The amount the ERC-20 balance grew by.
     error InsufficientDepositCredited(uint256 expected, uint256 credited);
 
-    /// @dev Ignores `verifiers.forcedTransferVerifier`. The owner registers
-    ///   that verifier with {setForcedTransferVerifier}.
+    /// @dev `verifiers` has no forced-transfer verifier. The owner registers
+    ///   it with {setForcedTransferVerifier}.
     function initialize(
         string calldata name,
         string calldata symbol,

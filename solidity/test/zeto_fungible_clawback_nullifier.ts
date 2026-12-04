@@ -128,7 +128,6 @@ describe("ZetoFungibleClawbackNullifier", function () {
           batchWithdrawVerifier: v,
           batchLockVerifier: v,
           batchBurnVerifier: v,
-          forcedTransferVerifier: v,
         },
       ],
       {
