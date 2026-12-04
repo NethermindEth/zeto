@@ -1,7 +1,10 @@
 import { ethers, ignition, upgrades } from "hardhat";
 import { Logger, ILogObj } from "tslog";
 const logLevel = process.env.LOG_LEVEL || "3";
-export const logger: Logger<ILogObj> = new Logger({ name: "deploy_upgradeable", minLevel: parseInt(logLevel) });
+export const logger: Logger<ILogObj> = new Logger({
+  name: "deploy_upgradeable",
+  minLevel: parseInt(logLevel),
+});
 
 import erc20Module from "../ignition/modules/erc20";
 import { getLinkedContractFactory, deploy } from "./lib/common";
@@ -19,8 +22,14 @@ export async function deployFungible(tokenName: string, erc20Address?: string) {
     logger.debug(`Using existing ERC20 contract at: ${erc20.target}`);
   }
   const verifiersDeployer = require(`./tokens/${tokenName}`);
-  const { deployer, args, codec, transferFacet, libraries } =
-    await verifiersDeployer.deployDependencies();
+  const {
+    deployer,
+    args,
+    codec,
+    transferFacet,
+    forcedTransferVerifier,
+    libraries,
+  } = await verifiersDeployer.deployDependencies();
 
   let zetoFactory;
   const opts = {
@@ -52,6 +61,12 @@ export async function deployFungible(tokenName: string, erc20Address?: string) {
   if (transferFacet) {
     const tx5 = await zeto.connect(deployer).setTransferFacet(transferFacet);
     await tx5.wait();
+  }
+  if (forcedTransferVerifier) {
+    const tx6 = await zeto
+      .connect(deployer)
+      .setForcedTransferVerifier(forcedTransferVerifier);
+    await tx6.wait();
   }
 
   logger.debug(`ZetoToken deployed: ${zeto.target}`);

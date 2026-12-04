@@ -46,12 +46,20 @@ export async function deployZeto(tokenName: string) {
     ({ deployer, zeto, erc20 } = result as any);
   } else {
     logger.debug('Deploying as cloneable contracts using "ZetoTokenFactory"');
-    let args, zetoImpl, codec, transferFacet;
+    let args, zetoImpl, codec, transferFacet, forcedTransferVerifier;
     const deployFunc = isFungible
       ? deployFungibleCloneable
       : deployNonFungibleCloneable;
     const result = await deployFunc(tokenName);
-    ({ deployer, zetoImpl, erc20, args, codec, transferFacet } = result as any);
+    ({
+      deployer,
+      zetoImpl,
+      erc20,
+      args,
+      codec,
+      transferFacet,
+      forcedTransferVerifier,
+    } = result as any);
     let [name, symbol, deployerAddr, verifiers] = args;
 
     // we want to test the effectiveness of the factory contract
@@ -76,6 +84,10 @@ export async function deployZeto(tokenName: string) {
       tx2 = await factory
         .connect(deployer)
         .deployZetoEnforcedFungibleToken(name, symbol, tokenName, deployerAddr);
+    } else if (isFungible && verifiers.batchVerifier === ethers.ZeroAddress) {
+      tx2 = await factory
+        .connect(deployer)
+        .deployZetoNonBatchFungibleToken(name, symbol, tokenName, deployerAddr);
     } else if (isFungible) {
       tx2 = await factory
         .connect(deployer)
@@ -110,6 +122,13 @@ export async function deployZeto(tokenName: string) {
     if (transferFacet) {
       await (
         await zeto.connect(deployer).setTransferFacet(transferFacet)
+      ).wait();
+    }
+    if (forcedTransferVerifier) {
+      await (
+        await zeto
+          .connect(deployer)
+          .setForcedTransferVerifier(forcedTransferVerifier)
       ).wait();
     }
   }

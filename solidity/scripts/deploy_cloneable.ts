@@ -12,8 +12,14 @@ import { getLinkedContractFactory, deploy } from "./lib/common";
 export async function deployFungible(tokenName: string) {
   const { erc20 } = await ignition.deploy(erc20Module);
   const verifiersDeployer = require(`./tokens/${tokenName}`);
-  const { deployer, args, libraries, codec, transferFacet } =
-    await verifiersDeployer.deployDependencies();
+  const {
+    deployer,
+    args,
+    libraries,
+    codec,
+    transferFacet,
+    forcedTransferVerifier,
+  } = await verifiersDeployer.deployDependencies();
 
   let zetoFactory;
   if (libraries) {
@@ -38,7 +44,15 @@ export async function deployFungible(tokenName: string) {
   // transfer facet. Both are deployed by the token's dependency script and are
   // undefined for every other token; the caller sets them on the clone, the way
   // deploy_upgradeable sets them on the proxy.
-  return { deployer, zetoImpl, erc20, args, codec, transferFacet };
+  return {
+    deployer,
+    zetoImpl,
+    erc20,
+    args,
+    codec,
+    transferFacet,
+    forcedTransferVerifier,
+  };
 }
 
 export async function deployNonFungible(tokenName: string) {
