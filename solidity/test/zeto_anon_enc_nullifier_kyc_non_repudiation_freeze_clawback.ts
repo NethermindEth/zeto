@@ -1447,6 +1447,24 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
     await trackUtxos(smts, ...utxos);
   }
 
+  // A pause test that fails before it unpauses would otherwise leave the
+  // shared token paused and fail every test after it.
+  afterEach(async function () {
+    if (await zeto.paused())
+      await (await zeto.connect(deployer).unpause()).wait();
+  });
+
+  /**
+   * Pauses the shared token, checks that `send` reverts EnforcedPause,
+   * unpauses, and returns the same call sent again.
+   */
+  async function blockedUntilUnpaused(send: () => Promise<any>) {
+    await (await zeto.connect(deployer).pause()).wait();
+    await expect(send()).to.be.revertedWithCustomError(zeto, "EnforcedPause");
+    await (await zeto.connect(deployer).unpause()).wait();
+    return send();
+  }
+
   /**
    * A fully configured token backed by `erc20Address`, with an empty
    * commitments tree and a matching local mirror.
@@ -4575,6 +4593,235 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
     });
   });
 
+  // ── global pause ──
+
+  describe("global pause", function () {
+    it("pause and unpause are owner-only and revert when repeated", async function () {
+      await expect(zeto.connect(Alice.signer).pause())
+        .to.be.revertedWithCustomError(zeto, "OwnableUnauthorizedAccount")
+        .withArgs(Alice.ethAddress);
+      expect(await zeto.paused()).to.be.false;
+
+      await expect(zeto.connect(deployer).pause())
+        .to.emit(zeto, "Paused")
+        .withArgs(await deployer.getAddress());
+      expect(await zeto.paused()).to.be.true;
+      await expect(
+        zeto.connect(deployer).pause(),
+      ).to.be.revertedWithCustomError(zeto, "EnforcedPause");
+
+      await expect(zeto.connect(Alice.signer).unpause())
+        .to.be.revertedWithCustomError(zeto, "OwnableUnauthorizedAccount")
+        .withArgs(Alice.ethAddress);
+      expect(await zeto.paused()).to.be.true;
+
+      await expect(zeto.connect(deployer).unpause())
+        .to.emit(zeto, "Unpaused")
+        .withArgs(await deployer.getAddress());
+      expect(await zeto.paused()).to.be.false;
+      await expect(
+        zeto.connect(deployer).unpause(),
+      ).to.be.revertedWithCustomError(zeto, "ExpectedPause");
+    });
+
+    it("deposit reverts while paused, and the same deposit succeeds after unpause", async function () {
+      this.timeout(600000);
+      const utxo30 = newClawbackUTXO(30, Alice, ClawbackAuthority);
+      const utxo70 = newClawbackUTXO(70, Alice, ClawbackAuthority);
+      await (await erc20.connect(deployer).mint(Alice.ethAddress, 100)).wait();
+      await (
+        await erc20.connect(Alice.signer).approve(zeto.target, 100)
+      ).wait();
+      const dp = await proveDeposit(
+        [utxo30, utxo70],
+        [Alice, Alice],
+        smtKyc,
+        smtCompAllActive,
+        Arbiter,
+        ClawbackAuthority,
+        genKeypair(),
+      );
+
+      await expect(
+        blockedUntilUnpaused(() =>
+          zeto
+            .connect(Alice.signer)
+            .deposit(
+              100,
+              dp.outputCommitments,
+              encodeDepositProof(
+                dp.encryptionNonce,
+                dp.ecdhPublicKey,
+                dp.encRecv!,
+                dp.encArb!,
+                dp.encClawback,
+                dp.encodedProof,
+              ),
+              "0x",
+            ),
+        ),
+      ).to.changeTokenBalances(erc20, [Alice.signer, zeto], [-100, 100]);
+      await trackUtxos([smtAlice, smtBob], utxo30, utxo70);
+    });
+
+    it("transfer reverts while paused, and the same transfer succeeds after unpause", async function () {
+      this.timeout(600000);
+      const u1 = newClawbackUTXO(30, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(70, Alice, ClawbackAuthority);
+      await mintAndTrack([u1, u2]);
+      const toBob = newClawbackUTXO(50, Bob, ClawbackAuthority);
+      const change = newClawbackUTXO(50, Alice, ClawbackAuthority);
+      const tp = await proveTransfer(
+        Alice,
+        [u1, u2],
+        [toBob, change],
+        [Bob, Alice],
+        smtAlice,
+        smtKyc,
+        smtCompAllActive,
+        Arbiter,
+        ClawbackAuthority,
+        genKeypair(),
+      );
+
+      await (
+        await blockedUntilUnpaused(() =>
+          zeto
+            .connect(Alice.signer)
+            .transfer(
+              tp.nullifiers!,
+              tp.outputCommitments,
+              encodeTransferProof(
+                tp.utxosRoot!,
+                tp.clawbackNullifiers,
+                tp.encryptionNonce,
+                tp.ecdhPublicKey,
+                tp.encRecv!,
+                tp.encArb!,
+                tp.encClawback,
+                tp.encodedProof,
+              ),
+              "0x",
+            ),
+        )
+      ).wait();
+      for (const n of tp.nullifiers!) {
+        expect(await zeto.ownerNullifierSpent(n)).to.be.true;
+      }
+      for (const n of tp.clawbackNullifiers) {
+        expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
+      }
+      await trackUtxos([smtAlice, smtBob], toBob, change);
+    });
+
+    it("withdraw reverts while paused, and the same withdraw succeeds after unpause", async function () {
+      this.timeout(600000);
+      const u1 = newClawbackUTXO(40, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(60, Alice, ClawbackAuthority);
+      await mintAndTrack([u1, u2]);
+      // `mint` backs the notes with no ERC-20, so fund the payout here.
+      await (await erc20.connect(deployer).mint(zeto.target, 80)).wait();
+      const change = newClawbackUTXO(20, Alice, ClawbackAuthority);
+      const wp = await proveWithdraw(
+        Alice,
+        [u1, u2],
+        change,
+        80,
+        smtAlice,
+        smtKyc,
+        smtCompAllActive,
+        Arbiter,
+        ClawbackAuthority,
+        genKeypair(),
+      );
+
+      await expect(
+        blockedUntilUnpaused(() =>
+          zeto
+            .connect(Alice.signer)
+            .withdraw(
+              80,
+              wp.ownerNullifiers!,
+              wp.changeCommitment,
+              encodeWithdrawProof(
+                wp.utxosRoot!,
+                wp.clawbackNullifiers,
+                wp.encryptionNonce,
+                wp.ecdhPublicKey,
+                wp.encArb!,
+                wp.encClawback,
+                wp.encodedProof,
+              ),
+              "0x",
+            ),
+        ),
+      ).to.changeTokenBalances(erc20, [Alice.signer, zeto], [80, -80]);
+      await trackUtxos([smtAlice, smtBob], change);
+    });
+
+    it("forcedTransfer and the owner's configuration calls stay open while paused", async function () {
+      this.timeout(600000);
+      await (await zeto.connect(deployer).pause()).wait();
+
+      const seized1 = newClawbackUTXO(25, Alice, ClawbackAuthority);
+      const seized2 = newClawbackUTXO(75, Alice, ClawbackAuthority);
+      await mintAndTrack([seized1, seized2]);
+      const frozenRoot = (
+        await complianceProof(smtCompAliceFrozen, Alice.babyJubPublicKey)
+      ).root;
+      await (
+        await zeto.connect(deployer).setComplianceRoot(frozenRoot, "0x")
+      ).wait();
+      expect(await zeto.getComplianceRoot()).to.equal(frozenRoot);
+
+      const seizureOutput = newClawbackUTXO(100, Bob, ClawbackAuthority);
+      const fp = await proveForcedTransfer(
+        Alice,
+        [seized1, seized2],
+        [seizureOutput, ZERO_UTXO],
+        [Bob, Bob],
+        smtAlice,
+        smtKyc,
+        smtCompAliceFrozen,
+        Arbiter,
+        ClawbackAuthority,
+        genKeypair(),
+      );
+      await (
+        await zeto
+          .connect(deployer)
+          .forcedTransfer(
+            CLAWBACK_KEY_ID,
+            fp.outputCommitments,
+            encodeForcedTransferProof(
+              fp.clawbackNullifiers,
+              fp.utxosRoot!,
+              fp.enabledInputs!,
+              fp.encryptionNonce,
+              fp.ecdhPublicKey,
+              fp.encRecv!,
+              fp.encArb!,
+              fp.encClawback,
+              fp.encodedProof,
+            ),
+            "0x",
+          )
+      ).wait();
+      for (const n of fp.clawbackNullifiers) {
+        expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
+      }
+      expect(await zeto.paused()).to.be.true;
+      await trackUtxos([smtAlice, smtBob], seizureOutput);
+
+      const activeRoot = (
+        await complianceProof(smtCompAllActive, Alice.babyJubPublicKey)
+      ).root;
+      await (
+        await zeto.connect(deployer).setComplianceRoot(activeRoot, "0x")
+      ).wait();
+    });
+  });
+
   // ── inherited lock paths ──
 
   describe("inherited lock paths", function () {
@@ -4613,6 +4860,16 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         zeto
           .connect(Alice.signer)
           .createLock(createArgs, ethers.ZeroHash, ethers.ZeroHash, "0x"),
+      ).to.be.revertedWithCustomError(zeto, "LockingNotSupported");
+    });
+
+    it("createLock reverts EnforcedPause while paused, then LockingNotSupported after unpause", async function () {
+      await expect(
+        blockedUntilUnpaused(() =>
+          zeto
+            .connect(Alice.signer)
+            .createLock(createArgs, ethers.ZeroHash, ethers.ZeroHash, "0x"),
+        ),
       ).to.be.revertedWithCustomError(zeto, "LockingNotSupported");
     });
 
