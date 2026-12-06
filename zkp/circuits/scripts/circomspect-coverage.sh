@@ -54,6 +54,8 @@ NOT_ANALYZED=(
   anon_enc_nullifier_kyc_non_repudiation_freeze_clawback.circom
   basetokens/anon_enc_nullifier_kyc_non_repudiation_freeze_clawback_base.circom
   deposit_kyc_non_repudiation_enforced.circom
+  deposit_kyc_non_repudiation_freeze_clawback.circom
+  basetokens/deposit_kyc_non_repudiation_freeze_clawback_base.circom
   forced_transfer_nullifier_kyc_enforced.circom
   withdraw_nullifier_kyc_enforced.circom
 )

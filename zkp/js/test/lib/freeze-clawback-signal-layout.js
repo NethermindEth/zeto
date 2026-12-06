@@ -48,6 +48,24 @@ const CIRCUITS = [
       ["clawbackAuthorityPublicKey", 2],
     ],
   },
+  {
+    name: "deposit_kyc_non_repudiation_freeze_clawback",
+    piLenConstant: "PI_LEN_DEPOSIT",
+    nPublic: 52,
+    layout: [
+      ["out", null],
+      ["ecdhPublicKey", 2],
+      ["encryptedValuesForReceiver", [2, 4]],
+      ["encryptedValuesForArbiter", 16],
+      ["encryptedValuesForClawbackAuthority", 16],
+      ["outputCommitments", 2],
+      ["identitiesRoot", null],
+      ["complianceRoot", null],
+      ["encryptionNonce", null],
+      ["arbiterPublicKey", 2],
+      ["clawbackAuthorityPublicKey", 2],
+    ],
+  },
 ];
 
 // Flatten [name, dims] entries into the per-index signal names circom emits.
