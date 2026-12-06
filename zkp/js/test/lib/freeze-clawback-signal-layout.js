@@ -66,6 +66,28 @@ const CIRCUITS = [
       ["clawbackAuthorityPublicKey", 2],
     ],
   },
+  {
+    name: "withdraw_nullifier_kyc_non_repudiation_freeze_clawback",
+    piLenConstant: "PI_LEN_WITHDRAW",
+    nPublic: 51,
+    layout: [
+      ["ecdhPublicKey", 2],
+      ["encryptedValuesForArbiter", 16],
+      ["encryptedValuesForClawbackAuthority", 16],
+      ["amount", null],
+      ["ownerNullifiers", 2],
+      ["clawbackNullifiers", 2],
+      ["outputCommitments", 1],
+      ["utxosRoot", null],
+      ["identitiesRoot", null],
+      ["complianceRoot", null],
+      ["enabledInputs", 2],
+      ["encryptionNonce", null],
+      ["arbiterPublicKey", 2],
+      ["clawbackAuthorityPublicKey", 2],
+      ["recipient", null],
+    ],
+  },
 ];
 
 // Flatten [name, dims] entries into the per-index signal names circom emits.
