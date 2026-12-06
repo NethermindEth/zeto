@@ -27,6 +27,7 @@ fi
 # analyzed template or function, and report no findings.
 ANALYZED=(
   lib/check-babyjub-public-key.circom
+  lib/check-clawback-hashes.circom
   lib/check-enabled-inputs.circom
   lib/check-enforcement-nullifiers.circom
   lib/check-non-zero.circom
