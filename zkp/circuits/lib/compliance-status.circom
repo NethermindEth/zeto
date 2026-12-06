@@ -16,6 +16,7 @@ pragma circom 2.2.2;
 include "../node_modules/circomlib/circuits/poseidon.circom";
 include "../node_modules/circomlib/circuits/comparators.circom";
 include "../node_modules/circomlib/circuits/smt/smtverifier.circom";
+include "./compliance-constants.circom";
 
 // ComplianceStatus verifies that each identity in a batch holds a specific
 // compliance status in the compliance Sparse Merkle Tree.
@@ -61,6 +62,55 @@ template ComplianceStatus(nIdentities, nComplianceSMTLevels, STATUS) {
       siblings  <== siblings,
       key       <== leafKey,
       value     <== leafValue,
+      fnc       <== 0,    // 0 = inclusion proof
+      oldKey    <== 0,
+      oldValue  <== 0,
+      isOld0    <== 0
+    );
+  }
+}
+
+// ComplianceStatusChangeBack checks the compliance status of each output owner
+// of a seizure, where change may go back to the frozen owner it was seized from:
+//   - check that an output owned by seizedOwnerPublicKey holds FROZEN status
+//   - check that an output owned by anyone else holds ACTIVE status
+//
+// Both statuses are compile-time constants, and the circuit picks between their
+// leaf values by comparing the output owner with the seized owner, so a prover
+// cannot choose the status an output is checked against.
+//
+// An output whose owner key has x == 0 skips the check, as in ComplianceStatus.
+//
+// Preconditions, which the caller establishes:
+//   - a disabled output slot's owner key is zeroed;
+//   - every enabled output owner key passes CheckBabyJubPublicKey, so none has
+//     x == 0;
+//   - the seized owner's own FROZEN status is checked with ComplianceStatus.
+template ComplianceStatusChangeBack(nOutputs, nComplianceSMTLevels) {
+  signal input seizedOwnerPublicKey[2];
+  signal input outputOwnerPublicKeys[nOutputs][2];
+  signal input root;
+  signal input merkleProof[nOutputs][nComplianceSMTLevels];
+
+  var seizedOwnerLeafKey = Poseidon(2)(inputs <== seizedOwnerPublicKey);
+
+  signal expectedLeafValues[nOutputs];
+  for (var i = 0; i < nOutputs; i++) {
+    var leafKey = Poseidon(2)(inputs <== outputOwnerPublicKeys[i]);
+    var isChangeBack = IsEqual()(in <== [leafKey, seizedOwnerLeafKey]);
+
+    var activeLeafValue = Poseidon(3)(inputs <== [outputOwnerPublicKeys[i][0], outputOwnerPublicKeys[i][1], STATUS_ACTIVE()]);
+    var frozenLeafValue = Poseidon(3)(inputs <== [outputOwnerPublicKeys[i][0], outputOwnerPublicKeys[i][1], STATUS_FROZEN()]);
+    expectedLeafValues[i] <== activeLeafValue + isChangeBack * (frozenLeafValue - activeLeafValue);
+
+    var isPubKeyZero = IsZero()(in <== outputOwnerPublicKeys[i][0]);
+
+    SMTVerifier(nComplianceSMTLevels)(
+      enabled   <== 1 - isPubKeyZero,
+      root      <== root,
+      siblings  <== merkleProof[i],
+      key       <== leafKey,
+      value     <== expectedLeafValues[i],
       fnc       <== 0,    // 0 = inclusion proof
       oldKey    <== 0,
       oldValue  <== 0,

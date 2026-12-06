@@ -18,6 +18,7 @@ const { wasm: wasm_tester } = require("circom_tester");
 const { genKeypair } = require("maci-crypto");
 const { Poseidon } = require("../../index.js");
 const { Merkletree, InMemoryDB, str2Bytes } = require("@iden3/js-merkletree");
+const { newRejectionTracker } = require("../util/witness-errors.js");
 
 const poseidon2 = Poseidon.poseidon2;
 const poseidon3 = Poseidon.poseidon3;
@@ -166,5 +167,106 @@ describe("ComplianceStatus circuit tests", () => {
       error = e;
     }
     expect(error).to.not.be.undefined;
+  });
+});
+
+describe("ComplianceStatusChangeBack circuit tests", () => {
+  let circuit;
+  let rejects;
+  let seizedOwner;
+  let recipient;
+
+  before(async function () {
+    this.timeout(60000);
+
+    circuit = await wasm_tester(
+      join(__dirname, "../circuits/compliance_status_change_back.circom"),
+    );
+    rejects = newRejectionTracker();
+    seizedOwner = genKeypair().pubKey;
+    recipient = genKeypair().pubKey;
+  });
+
+  // Builds a compliance tree holding each [pubKey, status] pair.
+  async function newTree(entries) {
+    const smt = new Merkletree(new InMemoryDB(str2Bytes("")), true, SMT_HEIGHT);
+    for (const [pubKey, status] of entries) {
+      await smt.add(leafKey(pubKey), leafValue(pubKey, status));
+    }
+    return smt;
+  }
+
+  // Returns circuit inputs for a seizure whose outputs go to `outputOwners`.
+  // A [0, 0] owner is a disabled slot and gets a zero-filled proof.
+  async function seizureInputs(smt, outputOwners) {
+    const root = await smt.root();
+    const merkleProof = [];
+    for (const pubKey of outputOwners) {
+      if (pubKey[0] === 0n) {
+        merkleProof.push(Array(SMT_HEIGHT).fill(0n));
+        continue;
+      }
+      const proof = await smt.generateCircomVerifierProof(
+        leafKey(pubKey),
+        root,
+      );
+      merkleProof.push(proof.siblings.map((s) => s.bigInt()));
+    }
+    return {
+      seizedOwnerPublicKey: seizedOwner,
+      outputOwnerPublicKeys: outputOwners,
+      root: root.bigInt(),
+      merkleProof,
+    };
+  }
+
+  async function accept(inputs) {
+    const witness = await circuit.calculateWitness(inputs, true);
+    await circuit.checkConstraints(witness);
+  }
+
+  it("change back to the FROZEN owner and an ACTIVE recipient should pass", async () => {
+    const smt = await newTree([
+      [seizedOwner, STATUS_FROZEN],
+      [recipient, STATUS_ACTIVE],
+    ]);
+    await accept(await seizureInputs(smt, [recipient, seizedOwner]));
+  });
+
+  it("a disabled output slot should skip the check", async () => {
+    const smt = await newTree([[recipient, STATUS_ACTIVE]]);
+    await accept(await seizureInputs(smt, [recipient, [0n, 0n]]));
+  });
+
+  it("change back to the seized owner should be rejected when the owner is ACTIVE", async () => {
+    const good = await newTree([
+      [seizedOwner, STATUS_FROZEN],
+      [recipient, STATUS_ACTIVE],
+    ]);
+    await accept(await seizureInputs(good, [recipient, seizedOwner]));
+    const swapped = await newTree([
+      [seizedOwner, STATUS_ACTIVE],
+      [recipient, STATUS_ACTIVE],
+    ]);
+    await rejects(
+      circuit,
+      await seizureInputs(swapped, [recipient, seizedOwner]),
+    );
+  });
+
+  it("a new recipient should be rejected when the recipient is FROZEN", async () => {
+    const good = await newTree([
+      [seizedOwner, STATUS_FROZEN],
+      [recipient, STATUS_ACTIVE],
+    ]);
+    await accept(await seizureInputs(good, [recipient, seizedOwner]));
+    const swapped = await newTree([
+      [seizedOwner, STATUS_FROZEN],
+      [recipient, STATUS_FROZEN],
+    ]);
+    await rejects(
+      circuit,
+      await seizureInputs(swapped, [recipient, seizedOwner]),
+    );
   });
 });
