@@ -45,12 +45,14 @@ ANALYZED=(
 # coverage, not a clean bill of health. If one starts analyzing, the gate fails
 # and asks for it to be moved, so the list can only shrink.
 #
-#   all four: `CommitmentInputs()` buses — circomspect has no bus support, so it
+#   all of them: `CommitmentInputs()` buses — circomspect has no bus support, so it
 #   abandons the file and analyzes nothing. Whether it says so by surfacing a
 #   parse error, or stays quiet with "No issues found", depends on whether the
 #   bus sits in the file itself or behind an include. Neither is coverage.
 NOT_ANALYZED=(
   anon_enc_nullifier_kyc_non_repudiation_enforced.circom
+  anon_enc_nullifier_kyc_non_repudiation_freeze_clawback.circom
+  basetokens/anon_enc_nullifier_kyc_non_repudiation_freeze_clawback_base.circom
   deposit_kyc_non_repudiation_enforced.circom
   forced_transfer_nullifier_kyc_enforced.circom
   withdraw_nullifier_kyc_enforced.circom
