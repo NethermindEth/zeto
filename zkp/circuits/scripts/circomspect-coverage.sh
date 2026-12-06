@@ -28,11 +28,13 @@ fi
 ANALYZED=(
   lib/check-babyjub-public-key.circom
   lib/check-clawback-hashes.circom
+  lib/check-clawback-nullifiers.circom
   lib/check-enabled-inputs.circom
   lib/check-enforcement-nullifiers.circom
   lib/check-non-zero.circom
   lib/check-output-slots.circom
   lib/cipher-text-length.circom
+  lib/clawback-nullifier.circom
   lib/compliance-constants.circom
   lib/compliance-status.circom
   lib/enforcement-nullifier.circom

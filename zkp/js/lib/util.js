@@ -250,6 +250,25 @@ function enforcementNullifier(ecdhPrivKey, counterpartyPubKey, commitment) {
   return poseidon3([commitment, k0, ENFORCEMENT_NULLIFIER_DOMAIN_TAG]);
 }
 
+// The domain separator baked into the clawback-nullifier circuit, and the
+// preimage it is derived from. `zkp/circuits/lib/clawback-nullifier.circom`
+// pins the same value as a literal because circom cannot compute keccak256;
+// keeping the preimage next to it lets a caller check the two agree.
+const CLAWBACK_NULLIFIER_DOMAIN_TAG_PREIMAGE = "zeto.clawback.nullifier.v1";
+const CLAWBACK_NULLIFIER_DOMAIN_TAG = BigInt(
+  "16061739113060448803664589954734134963025560987479404322158183839232123072393",
+);
+
+// Computes the clawback nullifier for a commitment, as
+// `zkp/circuits/lib/clawback-nullifier.circom` constrains it. The owner
+// spending with the clawback authority's public key and the authority seizing
+// with the owner's public key derive the same value.
+function clawbackNullifier(ecdhPrivKey, counterpartyPubKey, commitment) {
+  const shared = genEcdhSharedKey(ecdhPrivKey, counterpartyPubKey);
+  const k0 = poseidon2([shared[0], shared[1]]);
+  return poseidon3([commitment, k0, CLAWBACK_NULLIFIER_DOMAIN_TAG]);
+}
+
 // the bit array is assumed to be in the Little Endian format
 function bitsToBytes(bitArray) {
   const bytes = [];
@@ -335,6 +354,9 @@ module.exports = {
   enforcementNullifier,
   ENFORCEMENT_NULLIFIER_DOMAIN_TAG,
   ENFORCEMENT_NULLIFIER_DOMAIN_TAG_PREIMAGE,
+  clawbackNullifier,
+  CLAWBACK_NULLIFIER_DOMAIN_TAG,
+  CLAWBACK_NULLIFIER_DOMAIN_TAG_PREIMAGE,
   bitsToBytes,
   bytesToBits,
   publicKeyFromSeed,
