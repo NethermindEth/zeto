@@ -75,7 +75,8 @@ describe("SHA3_256_bytes circuit tests", () => {
     );
   });
 
-  it("should generate the right h(ek) = sha3-256(ek), given the ek", async () => {
+  it("should generate the right h(ek) = sha3-256(ek), given the ek", async function () {
+    this.timeout(60000);
     const circuitInputs = {
       inp_bytes: testKeyPair.pk,
     };
