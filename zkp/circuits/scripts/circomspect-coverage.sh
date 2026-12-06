@@ -26,6 +26,7 @@ fi
 # Files circomspect must actually analyze. Every one must yield at least one
 # analyzed template or function, and report no findings.
 ANALYZED=(
+  lib/authority-ciphertexts.circom
   lib/check-babyjub-public-key.circom
   lib/check-clawback-hashes.circom
   lib/check-clawback-nullifiers.circom
