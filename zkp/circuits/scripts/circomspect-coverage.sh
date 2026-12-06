@@ -88,12 +88,18 @@ contains() {
   return 1
 }
 
-# The gate's scope, read off the tree: every library file, and every top-level
-# enforced circuit. A file added to either place is in scope from the moment it
-# lands, whether or not anyone remembers to list it.
+# The gate's scope, read off the tree: every library file, every top-level
+# enforced or freeze-clawback circuit, and every freeze-clawback base template,
+# which holds the logic its entry circuit only instantiates. A file added to
+# any of these places is in scope from the moment it lands, whether or not
+# anyone remembers to list it.
 scope=()
 while IFS= read -r f; do scope+=("$f"); done < <(
-  { find lib -maxdepth 1 -name '*.circom'; ls -1 *_enforced.circom; } | sort
+  {
+    find lib -maxdepth 1 -name '*.circom'
+    find . -maxdepth 1 \( -name '*_enforced.circom' -o -name '*_freeze_clawback*.circom' \) | sed 's|^\./||'
+    find basetokens -maxdepth 1 -name '*_freeze_clawback_base.circom'
+  } | sort
 )
 
 status=0
