@@ -88,6 +88,27 @@ const CIRCUITS = [
       ["recipient", null],
     ],
   },
+  {
+    name: "forced_transfer_nullifier_kyc_non_repudiation_freeze_clawback",
+    piLenConstant: "PI_LEN_FORCED_TRANSFER",
+    nPublic: 58,
+    layout: [
+      ["ecdhPublicKey", 2],
+      ["encryptedValuesForReceiver", [2, 4]],
+      ["encryptedValuesForArbiter", 16],
+      ["encryptedValuesForClawbackAuthority", 16],
+      ["clawbackNullifiers", 2],
+      ["outputCommitments", 2],
+      ["utxosRoot", null],
+      ["identitiesRoot", null],
+      ["complianceRoot", null],
+      ["enabledInputs", 2],
+      ["seizureAuthorityPublicKey", 2],
+      ["encryptionNonce", null],
+      ["arbiterPublicKey", 2],
+      ["clawbackAuthorityPublicKey", 2],
+    ],
+  },
 ];
 
 // Flatten [name, dims] entries into the per-index signal names circom emits.

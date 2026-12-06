@@ -63,6 +63,8 @@ NOT_ANALYZED=(
   deposit_kyc_non_repudiation_freeze_clawback.circom
   basetokens/deposit_kyc_non_repudiation_freeze_clawback_base.circom
   forced_transfer_nullifier_kyc_enforced.circom
+  forced_transfer_nullifier_kyc_non_repudiation_freeze_clawback.circom
+  basetokens/forced_transfer_nullifier_kyc_non_repudiation_freeze_clawback_base.circom
   withdraw_nullifier_kyc_enforced.circom
   withdraw_nullifier_kyc_non_repudiation_freeze_clawback.circom
 )
