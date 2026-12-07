@@ -80,6 +80,18 @@
     },
     "forced_transfer_nullifier_kyc_enforced": {
       "ptau": "powersOfTau28_hez_final_18"
+    },
+    "anon_enc_nullifier_kyc_non_repudiation_freeze_clawback": {
+      "ptau": "powersOfTau28_hez_final_18"
+    },
+    "deposit_kyc_non_repudiation_freeze_clawback": {
+      "ptau": "powersOfTau28_hez_final_17"
+    },
+    "withdraw_nullifier_kyc_non_repudiation_freeze_clawback": {
+      "ptau": "powersOfTau28_hez_final_17"
+    },
+    "forced_transfer_nullifier_kyc_non_repudiation_freeze_clawback": {
+      "ptau": "powersOfTau28_hez_final_18"
     }
   }
 }
