@@ -33,11 +33,11 @@ const aenknre = require("./aenknre-signal-layout.js");
 const freezeClawback = require("./freeze-clawback-signal-layout.js");
 const { expand } = freezeClawback;
 
-// The codec decodes the AENKNR-E layouts until the token moves to the
-// freeze-clawback circuits, so only those are pinned against PI_LEN_*.
+// The codec decodes the freeze-clawback layouts, so only those are pinned
+// against PI_LEN_*.
 const CIRCUITS = [
-  ...aenknre.CIRCUITS.map((circuit) => ({ ...circuit, pinCodec: true })),
-  ...freezeClawback.CIRCUITS,
+  ...aenknre.CIRCUITS,
+  ...freezeClawback.CIRCUITS.map((circuit) => ({ ...circuit, pinCodec: true })),
 ];
 
 const ARTIFACTS =

@@ -45,7 +45,7 @@ library KycNonRepudiationFreezeClawbackCodec {
     uint256 private constant PI_LEN_TRANSFER = 58;
     uint256 private constant PI_LEN_DEPOSIT = 52;
     uint256 private constant PI_LEN_WITHDRAW = 51;
-    uint256 private constant PI_LEN_FORCED_TRANSFER = 56;
+    uint256 private constant PI_LEN_FORCED_TRANSFER = 58;
 
     /// @dev The public inputs that the token injects rather than reads from
     ///   the call.
@@ -54,6 +54,9 @@ library KycNonRepudiationFreezeClawbackCodec {
         uint256 complianceRoot;
         uint256[2] arbiterPublicKey;
         uint256[2] clawbackAuthorityPublicKey;
+        /// @dev The clawback authority key that authorizes a seizure. Read
+        ///   only by {forcedTransferPublicInputs}.
+        uint256[2] seizureAuthorityPublicKey;
         /// @dev The address `withdraw` pays out to. Read only by
         ///   {withdrawPublicInputs}.
         uint256 recipient;
@@ -247,11 +250,13 @@ library KycNonRepudiationFreezeClawbackCodec {
         pi[idx++] = ctx.identitiesRoot;
         pi[idx++] = ctx.complianceRoot;
         idx = _fill(pi, idx, f.enabled);
-        pi[idx++] = ctx.clawbackAuthorityPublicKey[0];
-        pi[idx++] = ctx.clawbackAuthorityPublicKey[1];
+        pi[idx++] = ctx.seizureAuthorityPublicKey[0];
+        pi[idx++] = ctx.seizureAuthorityPublicKey[1];
         pi[idx++] = f.encryptionNonce;
         pi[idx++] = ctx.arbiterPublicKey[0];
         pi[idx++] = ctx.arbiterPublicKey[1];
+        pi[idx++] = ctx.clawbackAuthorityPublicKey[0];
+        pi[idx++] = ctx.clawbackAuthorityPublicKey[1];
         return (pi, f.proof, f.clawbackNullifiers, f.root);
     }
 

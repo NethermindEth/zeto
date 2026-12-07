@@ -56,6 +56,7 @@ const ctx = {
   complianceRoot: 502n,
   arbiterPublicKey: [601n, 602n],
   clawbackAuthorityPublicKey: [701n, 702n],
+  seizureAuthorityPublicKey: [711n, 712n],
   recipient: 801n,
 };
 
@@ -289,7 +290,7 @@ describe("KycNonRepudiationFreezeClawbackCodec", function () {
       expectProofPoints(proof);
     });
 
-    it("lays out the 56 forced-transfer public inputs in circuit order", async function () {
+    it("lays out the 58 forced-transfer public inputs in circuit order", async function () {
       const [pi, proof, clawbackNullifiers, root] = await forcedTransfer();
       expect([...pi]).to.deep.equal([
         ...ciphertexts(d.receiverCiphertext),
@@ -299,11 +300,12 @@ describe("KycNonRepudiationFreezeClawbackCodec", function () {
         ctx.identitiesRoot,
         ctx.complianceRoot,
         ...d.enabled,
-        ...ctx.clawbackAuthorityPublicKey,
+        ...ctx.seizureAuthorityPublicKey,
         d.nonce,
         ...ctx.arbiterPublicKey,
+        ...ctx.clawbackAuthorityPublicKey,
       ]);
-      expect(pi.length).to.equal(56);
+      expect(pi.length).to.equal(58);
       expect([...clawbackNullifiers]).to.deep.equal(d.clawbackNullifiers);
       expect(root).to.equal(d.root);
       expectProofPoints(proof);
