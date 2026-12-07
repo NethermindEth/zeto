@@ -14,18 +14,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {
-  ContractTransactionReceipt,
-  Signer,
-  BigNumberish,
-} from "ethers";
-import {
-  genKeypair,
-  formatPrivKeyForBabyJub,
-} from "maci-crypto";
+import { ContractTransactionReceipt, Signer, BigNumberish } from "ethers";
+import { genKeypair, formatPrivKeyForBabyJub } from "maci-crypto";
 import { Logger, ILogObj } from "tslog";
 const logLevel = process.env.LOG_LEVEL || "3";
-export const logger: Logger<ILogObj> = new Logger({ name: "e2e", minLevel: parseInt(logLevel) });
+export const logger: Logger<ILogObj> = new Logger({
+  name: "e2e",
+  minLevel: parseInt(logLevel),
+});
 
 import { Poseidon, newSalt, tokenUriHash } from "zeto-js";
 

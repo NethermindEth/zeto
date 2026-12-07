@@ -445,9 +445,21 @@ function buildUnlockHash(
       ["bytes32", "bytes32", "bytes32", "bytes32", "bytes32"],
       [
         domain,
-        keccak256(abiCoder.encode(["uint256[]"], [lockedInputs.map((utxo) => utxo.hash)])),
-        keccak256(abiCoder.encode(["uint256[]"], [lockedOutputs.map((utxo) => utxo.hash)])),
-        keccak256(abiCoder.encode(["uint256[]"], [outputs.map((utxo) => utxo.hash)])),
+        keccak256(
+          abiCoder.encode(
+            ["uint256[]"],
+            [lockedInputs.map((utxo) => utxo.hash)],
+          ),
+        ),
+        keccak256(
+          abiCoder.encode(
+            ["uint256[]"],
+            [lockedOutputs.map((utxo) => utxo.hash)],
+          ),
+        ),
+        keccak256(
+          abiCoder.encode(["uint256[]"], [outputs.map((utxo) => utxo.hash)]),
+        ),
         keccak256(data),
       ],
     ),
@@ -455,11 +467,33 @@ function buildUnlockHash(
 }
 
 /// Mirror of `IZetoLockableCapability.computeSpendHash`.
-export function calculateSpendHash(lockedInputs: UTXO[], lockedOutputs: UTXO[], outputs: UTXO[], data: any) {
-  return buildUnlockHash(lockedInputs, lockedOutputs, outputs, data, SPEND_HASH_DOMAIN);
+export function calculateSpendHash(
+  lockedInputs: UTXO[],
+  lockedOutputs: UTXO[],
+  outputs: UTXO[],
+  data: any,
+) {
+  return buildUnlockHash(
+    lockedInputs,
+    lockedOutputs,
+    outputs,
+    data,
+    SPEND_HASH_DOMAIN,
+  );
 }
 
 /// Mirror of `IZetoLockableCapability.computeCancelHash`.
-export function calculateCancelHash(lockedInputs: UTXO[], lockedOutputs: UTXO[], outputs: UTXO[], data: any) {
-  return buildUnlockHash(lockedInputs, lockedOutputs, outputs, data, CANCEL_HASH_DOMAIN);
+export function calculateCancelHash(
+  lockedInputs: UTXO[],
+  lockedOutputs: UTXO[],
+  outputs: UTXO[],
+  data: any,
+) {
+  return buildUnlockHash(
+    lockedInputs,
+    lockedOutputs,
+    outputs,
+    data,
+    CANCEL_HASH_DOMAIN,
+  );
 }
