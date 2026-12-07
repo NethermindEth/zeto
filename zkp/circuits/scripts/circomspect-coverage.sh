@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Circomspect reports "No issues found" for a file in which it analyzed nothing
-# at all. On the AENKNR-E wrappers that is exactly what happens: circomspect
-# cannot parse circom buses, so it walks away from the file and still exits 0.
-# A green line from this tool is therefore not evidence of anything unless it
-# also says what it looked at.
+# at all. On the freeze-clawback entry circuits that is exactly what happens:
+# circomspect cannot parse circom buses, so it walks away from the file and
+# still exits 0. A green line from this tool is therefore not evidence of
+# anything unless it also says what it looked at.
 #
 # This gate credits coverage only when it is real. It takes the file set from
 # the tree rather than from a hand-kept list, requires every file in that set to
@@ -32,14 +32,12 @@ ANALYZED=(
   lib/check-clawback-hashes.circom
   lib/check-clawback-nullifiers.circom
   lib/check-enabled-inputs.circom
-  lib/check-enforcement-nullifiers.circom
   lib/check-non-zero.circom
   lib/check-output-slots.circom
   lib/cipher-text-length.circom
   lib/clawback-nullifier.circom
   lib/compliance-constants.circom
   lib/compliance-status.circom
-  lib/enforcement-nullifier.circom
 )
 
 # Files circomspect cannot analyze, with the reason. Every entry is zero
@@ -56,16 +54,12 @@ ANALYZED=(
 #   templates a file defines, so it reports "No issues found" over nothing. Its
 #   template is in the withdraw base file, which is ANALYZED.
 NOT_ANALYZED=(
-  anon_enc_nullifier_kyc_non_repudiation_enforced.circom
   anon_enc_nullifier_kyc_non_repudiation_freeze_clawback.circom
   basetokens/anon_enc_nullifier_kyc_non_repudiation_freeze_clawback_base.circom
-  deposit_kyc_non_repudiation_enforced.circom
   deposit_kyc_non_repudiation_freeze_clawback.circom
   basetokens/deposit_kyc_non_repudiation_freeze_clawback_base.circom
-  forced_transfer_nullifier_kyc_enforced.circom
   forced_transfer_nullifier_kyc_non_repudiation_freeze_clawback.circom
   basetokens/forced_transfer_nullifier_kyc_non_repudiation_freeze_clawback_base.circom
-  withdraw_nullifier_kyc_enforced.circom
   withdraw_nullifier_kyc_non_repudiation_freeze_clawback.circom
 )
 
@@ -118,15 +112,15 @@ contains() {
 }
 
 # The gate's scope, read off the tree: every library file, every top-level
-# enforced or freeze-clawback circuit, and every freeze-clawback base template,
-# which holds the logic its entry circuit only instantiates. A file added to
-# any of these places is in scope from the moment it lands, whether or not
-# anyone remembers to list it.
+# freeze-clawback circuit, and every freeze-clawback base template, which holds
+# the logic its entry circuit only instantiates. A file added to any of these
+# places is in scope from the moment it lands, whether or not anyone remembers
+# to list it.
 scope=()
 while IFS= read -r f; do scope+=("$f"); done < <(
   {
     find lib -maxdepth 1 -name '*.circom'
-    find . -maxdepth 1 \( -name '*_enforced.circom' -o -name '*_freeze_clawback*.circom' \) | sed 's|^\./||'
+    find . -maxdepth 1 -name '*_freeze_clawback*.circom' | sed 's|^\./||'
     find basetokens -maxdepth 1 -name '*_freeze_clawback_base.circom'
   } | sort
 )

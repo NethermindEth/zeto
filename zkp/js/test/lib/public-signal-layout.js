@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The durable control for the AENKNR-E and freeze-clawback public-signal layouts.
+// The durable control for the freeze-clawback public-signal layouts.
 //
 // Circom does not order public inputs by the `{ public [...] }` list — it orders
 // them by declaration order in the template. A hand-written ordering snapshot is
@@ -29,16 +29,7 @@ const { expect } = require("chai");
 const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
-const aenknre = require("./aenknre-signal-layout.js");
-const freezeClawback = require("./freeze-clawback-signal-layout.js");
-const { expand } = freezeClawback;
-
-// The codec decodes the freeze-clawback layouts, so only those are pinned
-// against PI_LEN_*.
-const CIRCUITS = [
-  ...aenknre.CIRCUITS,
-  ...freezeClawback.CIRCUITS.map((circuit) => ({ ...circuit, pinCodec: true })),
-];
+const { CIRCUITS, expand } = require("./freeze-clawback-signal-layout.js");
 
 const ARTIFACTS =
   process.env.CIRCUITS_ROOT ||
@@ -67,7 +58,7 @@ async function readPublicRange(symPath, nPublic) {
   return found;
 }
 
-describe("AENKNR-E and freeze-clawback public signal layout", () => {
+describe("freeze-clawback public signal layout", () => {
   for (const circuit of CIRCUITS) {
     describe(circuit.name, () => {
       const symPath = path.join(ARTIFACTS, `${circuit.name}.sym`);
@@ -124,7 +115,6 @@ describe("AENKNR-E and freeze-clawback public signal layout", () => {
         expect(arity, "verifier has no _pubSignals signature").to.not.be.null;
         expect(Number(arity[1])).to.equal(circuit.nPublic);
 
-        if (!circuit.pinCodec) return;
         const codec = fs.readFileSync(codecPath, "utf8");
         const constant = codec.match(
           new RegExp(`${circuit.piLenConstant}\\s*=\\s*(\\d+)`),

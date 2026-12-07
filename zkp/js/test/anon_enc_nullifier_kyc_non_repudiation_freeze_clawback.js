@@ -20,6 +20,7 @@ const {
 const { newRejectionTracker } = require("./util/witness-errors.js");
 const { join } = require("path");
 const { wasm: wasm_tester } = require("circom_tester");
+const { ethers } = require("ethers");
 const {
   genKeypair,
   genEcdhSharedKey,
@@ -39,7 +40,6 @@ const {
   newEncryptionNonce,
   poseidonDecrypt,
   clawbackNullifier,
-  enforcementNullifier,
 } = require("../index.js");
 
 const CIRCUIT = "anon_enc_nullifier_kyc_non_repudiation_freeze_clawback";
@@ -550,8 +550,15 @@ describe("main circuit tests for Zeto fungible tokens with encryption, KYC, non-
     const { circuitInputs } = await buildHappyPathInputs(
       smtComplianceAllActive,
     );
+    const FIELD_P =
+      21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+    const enforcementTag =
+      BigInt(
+        ethers.keccak256(ethers.toUtf8Bytes("zeto.enforcement.nullifier.v1")),
+      ) % FIELD_P;
+    const k0 = poseidonHash2(genEcdhSharedKey(Alice.privKey, Clawback.pubKey));
     circuitInputs.clawbackNullifiers = circuitInputs.inputCommitments.map((c) =>
-      enforcementNullifier(Alice.privKey, Clawback.pubKey, c),
+      poseidonHash3([c, k0, enforcementTag]),
     );
 
     await rejects(circuit, circuitInputs);

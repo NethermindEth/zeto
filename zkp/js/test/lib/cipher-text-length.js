@@ -20,8 +20,9 @@ const { wasm: wasm_tester } = require("circom_tester");
 // bound and exposes the results as its outputs.
 const MAX_PLAIN_TEXT_LENGTH = 16;
 
-// The length the four AENKNR-E circuits pass to SymmetricEncrypt, and the arity
-// their arbiter and enforcer ciphertext outputs are declared with.
+// The length the four freeze-clawback circuits pass to SymmetricEncrypt, and the
+// arity their arbiter and clawback authority ciphertext outputs are declared
+// with.
 const AUTHORITY_PLAINTEXT_LENGTH = 14;
 const AUTHORITY_CIPHER_TEXT_LENGTH = 16;
 
@@ -67,7 +68,7 @@ describe("cipher-text-length circuit tests", () => {
     }
   });
 
-  it("should size the authority ciphertext the AENKNR-E circuits declare", async () => {
+  it("should size the authority ciphertext the freeze-clawback circuits declare", async () => {
     expect(lengthFor(AUTHORITY_PLAINTEXT_LENGTH)).to.equal(
       BigInt(AUTHORITY_CIPHER_TEXT_LENGTH),
     );
