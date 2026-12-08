@@ -17,10 +17,10 @@
 // the Nth failing witness therefore carries the stacks of all N failures, so
 // matching a template name against `err.message` proves nothing about the
 // failure under test — the name may have been left there by an earlier test in
-// the same file. Measured on the transfer suite: run alone, a rejection carries
-// 4 lines and names neither CheckEnabledInputs nor CheckEnforcementNullifiers;
-// run in file order, the same rejection carries 29 lines and names both. Every
-// such assertion in these suites was passing on residue from earlier tests.
+// the same file. Measured on a transfer suite: run alone, a rejection carried
+// 4 lines and named neither of two templates that earlier tests reject on; run
+// in file order, the same rejection carried 29 lines and named both. Every such
+// assertion in that suite was passing on residue from earlier tests.
 //
 // `newRejectionTracker` returns a `rejects(circuit, inputs)` helper that throws
 // if the circuit ACCEPTS the witness. The call is therefore the assertion — a

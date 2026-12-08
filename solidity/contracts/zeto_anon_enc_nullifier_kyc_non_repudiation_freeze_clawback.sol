@@ -237,6 +237,8 @@ contract Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback is
         return Codec.spendClawbackNullifiers(proof);
     }
 
+    /// @dev The clawback authority is set once, so the key that authorizes a
+    ///   seizure is also the key the new notes bind.
     function _constructForcedTransferPublicInputs(
         uint256[] memory outputs,
         bytes calldata proof
@@ -251,8 +253,9 @@ contract Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback is
             uint256
         )
     {
-        return
-            Codec.forcedTransferPublicInputs(outputs, proof, _publicContext(0));
+        Codec.PublicContext memory ctx = _publicContext(0);
+        ctx.seizureAuthorityPublicKey = ctx.clawbackAuthorityPublicKey;
+        return Codec.forcedTransferPublicInputs(outputs, proof, ctx);
     }
 
     /// @dev The clawback authority is set once, so the key that authorizes a

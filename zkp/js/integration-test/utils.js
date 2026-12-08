@@ -60,7 +60,7 @@ const R =
 // identity IC point and is therefore free to move, which neither the witness
 // suite nor the Solidity suite would notice.
 //
-// `names` comes from test/lib/aenknre-signal-layout.js, which
+// `names` comes from test/lib/freeze-clawback-signal-layout.js, which
 // test/lib/public-signal-layout.js checks against the compiled .sym, so the
 // failure message names the signal that actually moved.
 async function expectEveryPublicSignalBound(

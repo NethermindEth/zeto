@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The durable control for the AENKNR-E public-signal layout.
+// The durable control for the freeze-clawback public-signal layouts.
 //
 // Circom does not order public inputs by the `{ public [...] }` list — it orders
 // them by declaration order in the template. A hand-written ordering snapshot is
@@ -29,7 +29,7 @@ const { expect } = require("chai");
 const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
-const { CIRCUITS, expand } = require("./aenknre-signal-layout.js");
+const { CIRCUITS, expand } = require("./freeze-clawback-signal-layout.js");
 
 const ARTIFACTS =
   process.env.CIRCUITS_ROOT ||
@@ -58,7 +58,7 @@ async function readPublicRange(symPath, nPublic) {
   return found;
 }
 
-describe("AENKNR-E public signal layout", () => {
+describe("freeze-clawback public signal layout", () => {
   for (const circuit of CIRCUITS) {
     describe(circuit.name, () => {
       const symPath = path.join(ARTIFACTS, `${circuit.name}.sym`);
