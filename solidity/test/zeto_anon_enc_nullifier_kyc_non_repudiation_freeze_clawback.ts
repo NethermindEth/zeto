@@ -3525,7 +3525,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
     // A rotation changes the key every later note binds, so this block runs
     // against a token of its own. Its cases run in order: the first acts
     // under the first key, the second rotates, and each later case uses the
-    // notes and nullifiers the first left behind.
+    // notes and nullifiers the first left behind. The last cases retire the
+    // first key and then rotate away from the second.
     const NEW_CLAWBACK_KEY_ID = 2n;
     // The arbiter rotates twice, so an event that swaps the arbiter and
     // clawback key IDs fails its check.
@@ -3573,25 +3574,27 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       );
     }
 
-    function seize(clawbackKeyId: bigint, fp: ProveResult) {
-      return token
-        .connect(owner)
-        .forcedTransfer(
-          clawbackKeyId,
-          fp.outputCommitments,
-          encodeForcedTransferProof(
-            fp.clawbackNullifiers,
-            fp.utxosRoot!,
-            fp.enabledInputs!,
-            fp.encryptionNonce,
-            fp.ecdhPublicKey,
-            fp.encRecv!,
-            fp.encArb!,
-            fp.encClawback,
-            fp.encodedProof,
-          ),
-          "0x",
-        );
+    function seize(
+      clawbackKeyId: bigint,
+      fp: ProveResult,
+      forcedTransfer = token.connect(owner).forcedTransfer,
+    ) {
+      return forcedTransfer(
+        clawbackKeyId,
+        fp.outputCommitments,
+        encodeForcedTransferProof(
+          fp.clawbackNullifiers,
+          fp.utxosRoot!,
+          fp.enabledInputs!,
+          fp.encryptionNonce,
+          fp.ecdhPublicKey,
+          fp.encRecv!,
+          fp.encArb!,
+          fp.encClawback,
+          fp.encodedProof,
+        ),
+        "0x",
+      );
     }
 
     async function setCompliance(comp: Merkletree) {
@@ -4076,6 +4079,207 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         ).hash,
       ).to.equal(ev!.args.output);
       expect(ev!.args.output).to.equal(change.hash);
+    });
+
+    it("retireClawbackAuthority refuses the current key, an unknown ID, and a non-owner", async function () {
+      await expect(
+        token.connect(owner).retireClawbackAuthority(NEW_CLAWBACK_KEY_ID),
+      )
+        .to.be.revertedWithCustomError(token, "CannotRetireCurrentAuthorityKey")
+        .withArgs(NEW_CLAWBACK_KEY_ID);
+      for (const keyId of [0n, NEW_CLAWBACK_KEY_ID + 1n]) {
+        await expect(token.connect(owner).retireClawbackAuthority(keyId))
+          .to.be.revertedWithCustomError(token, "UnknownAuthorityKey")
+          .withArgs(keyId);
+        expect(await token.isClawbackAuthorityRetired(keyId)).to.be.false;
+        expect(await token.isClawbackAuthorityActive(keyId)).to.be.false;
+      }
+      for (const call of [
+        () =>
+          token.connect(Alice.signer).retireClawbackAuthority(CLAWBACK_KEY_ID),
+        () =>
+          token
+            .connect(Alice.signer)
+            .rotateAndRetireClawbackAuthority(genKeypair().pubKey),
+      ]) {
+        await expect(call())
+          .to.be.revertedWithCustomError(token, "OwnableUnauthorizedAccount")
+          .withArgs(Alice.ethAddress);
+      }
+
+      // The refused calls retired nothing and registered nothing.
+      for (const keyId of [CLAWBACK_KEY_ID, NEW_CLAWBACK_KEY_ID]) {
+        expect(await token.isClawbackAuthorityRetired(keyId)).to.be.false;
+        expect(await token.isClawbackAuthorityActive(keyId)).to.be.true;
+      }
+      expect(await token.clawbackAuthorityCount()).to.equal(2);
+    });
+
+    it("a retired key cannot seize a note it binds, and the note's owner still spends it into the new key", async function () {
+      this.timeout(600000);
+      const notes = [
+        newClawbackUTXO(25, Alice, ClawbackAuthority),
+        newClawbackUTXO(75, Alice, ClawbackAuthority),
+      ];
+      await mintInto(token, owner, [smt], notes);
+
+      await setCompliance(smtCompAliceFrozen);
+      const fp = await proveForcedTransfer(
+        Alice,
+        notes,
+        [newClawbackUTXO(100, Charlie, NewClawbackAuthority), ZERO_UTXO],
+        [Charlie, Charlie],
+        smt,
+        smtKyc,
+        smtCompAliceFrozen,
+        NewArbiter,
+        ClawbackAuthority,
+        genKeypair(),
+        NewClawbackAuthority,
+      );
+      // The seizure goes through while the first key is active.
+      await seize(
+        CLAWBACK_KEY_ID,
+        fp,
+        token.connect(owner).forcedTransfer.staticCall,
+      );
+
+      await expect(
+        token.connect(owner).retireClawbackAuthority(CLAWBACK_KEY_ID),
+      )
+        .to.emit(token, "ClawbackAuthorityKeyRetired")
+        .withArgs(CLAWBACK_KEY_ID);
+      expect(await token.isClawbackAuthorityRetired(CLAWBACK_KEY_ID)).to.be
+        .true;
+      expect(await token.isClawbackAuthorityActive(CLAWBACK_KEY_ID)).to.be
+        .false;
+      expect(await token.isClawbackAuthorityActive(NEW_CLAWBACK_KEY_ID)).to.be
+        .true;
+      expect(await token.getCurrentClawbackKeyId()).to.equal(
+        NEW_CLAWBACK_KEY_ID,
+      );
+      // A retired key stays resolvable, so the key IDs past events carry do.
+      expect(await token.getClawbackAuthority(CLAWBACK_KEY_ID)).to.deep.equal(
+        ClawbackAuthority.babyJubPublicKey,
+      );
+
+      await expect(seize(CLAWBACK_KEY_ID, fp))
+        .to.be.revertedWithCustomError(token, "ClawbackAuthorityRetired")
+        .withArgs(CLAWBACK_KEY_ID);
+      for (const n of fp.clawbackNullifiers) {
+        expect(await token.clawbackNullifierSpent(n)).to.be.false;
+      }
+      await setCompliance(smtCompAllActive);
+
+      const toBob = newClawbackUTXO(60, Bob, NewClawbackAuthority);
+      const change = newClawbackUTXO(40, Alice, NewClawbackAuthority);
+      const tp = await proveTransfer(
+        Alice,
+        notes,
+        [toBob, change],
+        [Bob, Alice],
+        smt,
+        smtKyc,
+        smtCompAllActive,
+        NewArbiter,
+        NewClawbackAuthority,
+        genKeypair(),
+        [ClawbackAuthority, ClawbackAuthority],
+      );
+      expect(tp.clawbackNullifiers).to.deep.equal(fp.clawbackNullifiers);
+      await (await transfer(tp)).wait();
+      await trackUtxos([smt], toBob, change);
+      for (const n of tp.clawbackNullifiers) {
+        expect(await token.clawbackNullifierSpent(n)).to.be.true;
+      }
+    });
+
+    it("a retired key can be neither retired again nor registered again", async function () {
+      await expect(
+        token.connect(owner).retireClawbackAuthority(CLAWBACK_KEY_ID),
+      )
+        .to.be.revertedWithCustomError(token, "AuthorityKeyAlreadyRetired")
+        .withArgs(CLAWBACK_KEY_ID);
+      for (const call of [
+        () =>
+          token
+            .connect(owner)
+            .addClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+        () =>
+          token
+            .connect(owner)
+            .rotateAndRetireClawbackAuthority(
+              ClawbackAuthority.babyJubPublicKey,
+            ),
+      ]) {
+        await expect(call())
+          .to.be.revertedWithCustomError(token, "AuthorityKeyAlreadyRegistered")
+          .withArgs(CLAWBACK_KEY_ID);
+      }
+
+      // The refused rotation left the current key in force and active.
+      expect(await token.getCurrentClawbackKeyId()).to.equal(
+        NEW_CLAWBACK_KEY_ID,
+      );
+      expect(await token.isClawbackAuthorityActive(NEW_CLAWBACK_KEY_ID)).to.be
+        .true;
+      expect(await token.clawbackAuthorityCount()).to.equal(2);
+    });
+
+    it("rotateAndRetireClawbackAuthority makes a new key current and retires the previous one in one call", async function () {
+      const { deployer: d, zeto: fresh } = await deployZeto(TOKEN);
+      await expect(
+        fresh
+          .connect(d)
+          .rotateAndRetireClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+      ).to.be.revertedWithCustomError(fresh, "NoCurrentAuthorityKey");
+      expect(await fresh.clawbackAuthorityCount()).to.equal(0);
+
+      // An unusable key reverts the whole call, so the previous key is not
+      // retired either.
+      await expect(
+        token.connect(owner).rotateAndRetireClawbackAuthority([0n, 1n]),
+      )
+        .to.be.revertedWithCustomError(token, "InvalidBabyJubKey")
+        .withArgs(0n, 1n);
+      expect(await token.isClawbackAuthorityActive(NEW_CLAWBACK_KEY_ID)).to.be
+        .true;
+
+      const thirdKey = genKeypair().pubKey;
+      const THIRD_CLAWBACK_KEY_ID = 3n;
+      await expect(
+        token.connect(owner).rotateAndRetireClawbackAuthority(thirdKey),
+      )
+        .to.emit(token, "ClawbackAuthorityUpdated")
+        .withArgs(thirdKey, THIRD_CLAWBACK_KEY_ID)
+        .and.to.emit(token, "ClawbackAuthorityKeyRetired")
+        .withArgs(NEW_CLAWBACK_KEY_ID);
+      expect(await token.getCurrentClawbackKeyId()).to.equal(
+        THIRD_CLAWBACK_KEY_ID,
+      );
+      expect(await token.getCurrentClawbackAuthority()).to.deep.equal(thirdKey);
+      expect(await token.clawbackAuthorityCount()).to.equal(3);
+      expect(await token.isClawbackAuthorityRetired(NEW_CLAWBACK_KEY_ID)).to.be
+        .true;
+      expect(await token.isClawbackAuthorityActive(NEW_CLAWBACK_KEY_ID)).to.be
+        .false;
+      expect(await token.isClawbackAuthorityActive(THIRD_CLAWBACK_KEY_ID)).to.be
+        .true;
+
+      // The key it retired can no longer seize, and the new key cannot be
+      // retired while it is current.
+      await expect(
+        token
+          .connect(owner)
+          .forcedTransfer(NEW_CLAWBACK_KEY_ID, [1n], "0x", "0x"),
+      )
+        .to.be.revertedWithCustomError(token, "ClawbackAuthorityRetired")
+        .withArgs(NEW_CLAWBACK_KEY_ID);
+      await expect(
+        token.connect(owner).retireClawbackAuthority(THIRD_CLAWBACK_KEY_ID),
+      )
+        .to.be.revertedWithCustomError(token, "CannotRetireCurrentAuthorityKey")
+        .withArgs(THIRD_CLAWBACK_KEY_ID);
     });
   });
 

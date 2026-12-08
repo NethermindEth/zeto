@@ -77,6 +77,34 @@ abstract contract ZetoFungibleClawbackNullifier is
         return _clawbackAuthorities().keys.length;
     }
 
+    function retireClawbackAuthority(uint256 keyId) external onlyOwner {
+        _clawbackAuthorities().retire(keyId);
+        emit ClawbackAuthorityKeyRetired(keyId);
+    }
+
+    function rotateAndRetireClawbackAuthority(
+        uint256[2] calldata newKey
+    ) external onlyOwner {
+        uint256 keyId = _clawbackAuthorities().rotateAndRetire(newKey);
+        emit ClawbackAuthorityUpdated(newKey, keyId);
+        emit ClawbackAuthorityKeyRetired(keyId - 1);
+    }
+
+    function isClawbackAuthorityRetired(
+        uint256 keyId
+    ) public view returns (bool) {
+        return _clawbackAuthorities().retired[keyId];
+    }
+
+    function isClawbackAuthorityActive(
+        uint256 keyId
+    ) external view returns (bool) {
+        return
+            keyId != 0 &&
+            keyId <= clawbackAuthorityCount() &&
+            !isClawbackAuthorityRetired(keyId);
+    }
+
     function setForcedTransferVerifier(
         IGroth16Verifier verifier
     ) external onlyOwner {
@@ -117,6 +145,9 @@ abstract contract ZetoFungibleClawbackNullifier is
         uint256[2] memory seizureKey = $.clawbackAuthorities.get(
             clawbackKeyId
         );
+        if (isClawbackAuthorityRetired(clawbackKeyId)) {
+            revert ClawbackAuthorityRetired(clawbackKeyId);
+        }
 
         validateOutputs(outputs);
         (, uint256[] memory paddedOutputs) = checkAndPadCommitments(

@@ -34,6 +34,10 @@ interface IZetoClawback {
     ///   as {forcedTransfer}, until one is set.
     error ClawbackAuthorityNotSet();
 
+    /// @dev Thrown by {forcedTransfer} for a `clawbackKeyId` that names a
+    ///   retired key.
+    error ClawbackAuthorityRetired(uint256 keyId);
+
     /// @dev Thrown when a call carries a clawback nullifier that is already
     ///   recorded, including one repeated within the same call.
     error ClawbackNullifierAlreadySpent(uint256 nullifier);
@@ -48,6 +52,11 @@ interface IZetoClawback {
     /// @param keyId The ID `newKey` is registered under.
     event ClawbackAuthorityUpdated(uint256[2] newKey, uint256 keyId);
 
+    /// @dev Emitted when the clawback authority key registered under `keyId`
+    ///   is retired, after which {forcedTransfer} can no longer name it.
+    /// @param keyId The ID of the retired key.
+    event ClawbackAuthorityKeyRetired(uint256 indexed keyId);
+
     /// @dev Emitted when the verifier for {forcedTransfer} proofs is set.
     /// @param verifier The forced-transfer Groth16 verifier.
     event ForcedTransferVerifierSet(address indexed verifier);
@@ -55,9 +64,9 @@ interface IZetoClawback {
     /// @dev Registers `newKey` as the current clawback authority key. Every
     ///   note created after this call binds `newKey`, and a note bound to an
     ///   earlier key stays spendable by its owner and seizable under that
-    ///   key's ID. Reverts with `InvalidBabyJubKey` for a key no proof could
-    ///   use, and with `AuthorityKeyAlreadyRegistered` for a key registered
-    ///   before, current or not.
+    ///   key's ID until the key is retired. Reverts with `InvalidBabyJubKey`
+    ///   for a key no proof could use, and with `AuthorityKeyAlreadyRegistered`
+    ///   for a key registered before, current or not.
     ///
     ///   Emits a {ClawbackAuthorityUpdated} event.
     /// @param newKey The clawback authority BabyJubJub public key.
@@ -92,6 +101,52 @@ interface IZetoClawback {
     /// @dev Returns the number of clawback authority keys ever registered.
     function clawbackAuthorityCount() external view returns (uint256);
 
+    /// @dev Retires the clawback authority key registered under `keyId`, so
+    ///   that {forcedTransfer} can no longer name it. A note bound to the key
+    ///   stays spendable by its owner, and the spend binds its new notes to
+    ///   the current key. Reverts with `UnknownAuthorityKey` for ID 0 or an
+    ///   ID never assigned, with `CannotRetireCurrentAuthorityKey` for the
+    ///   current key, and with `AuthorityKeyAlreadyRetired` for a retired
+    ///   key.
+    ///
+    ///   Retirement is permanent: no key can seize a note bound to the
+    ///   retired key afterwards. A holder that the compliance status tree
+    ///   marks as frozen can spend such a note only after being unfrozen.
+    ///
+    ///   Emits a {ClawbackAuthorityKeyRetired} event.
+    /// @param keyId The ID of the clawback authority key to retire.
+    function retireClawbackAuthority(uint256 keyId) external;
+
+    /// @dev Registers `newKey` as the current clawback authority key and
+    ///   retires the previous current key in the same call, so that no state
+    ///   exists where the previous key is no longer current but can still
+    ///   seize. Reverts with `NoCurrentAuthorityKey` when no key is
+    ///   registered, and as {addClawbackAuthority} does for `newKey`.
+    ///
+    ///   Emits a {ClawbackAuthorityUpdated} event for `newKey` and a
+    ///   {ClawbackAuthorityKeyRetired} event for the previous key.
+    /// @param newKey The clawback authority BabyJubJub public key.
+    function rotateAndRetireClawbackAuthority(
+        uint256[2] calldata newKey
+    ) external;
+
+    /// @dev Checks whether the clawback authority key registered under
+    ///   `keyId` is retired.
+    /// @param keyId The clawback authority key ID.
+    /// @return True if the key is retired; false otherwise, including for an
+    ///   ID never assigned.
+    function isClawbackAuthorityRetired(
+        uint256 keyId
+    ) external view returns (bool);
+
+    /// @dev Checks whether {forcedTransfer} accepts `keyId`.
+    /// @param keyId The clawback authority key ID.
+    /// @return True if a key is registered under `keyId` and is not retired;
+    ///   false otherwise.
+    function isClawbackAuthorityActive(
+        uint256 keyId
+    ) external view returns (bool);
+
     /// @dev Registers the verifier for {forcedTransfer} proofs. Can be called
     ///   once. Reverts with {ZeroVerifierAddress} for the zero address, and
     ///   with {ForcedTransferVerifierAlreadySet} on any later call.
@@ -125,7 +180,10 @@ interface IZetoClawback {
     ///   bound to that key that the forced-transfer circuit accepts, at any
     ///   time. Adding a key with {addClawbackAuthority} does not withdraw that
     ///   capability from an earlier key: `clawbackKeyId` can name any
-    ///   registered key.
+    ///   registered key until {retireClawbackAuthority} or
+    ///   {rotateAndRetireClawbackAuthority} retires it. Retiring a key does not
+    ///   undo a leak of its private key, which still decrypts the ciphertexts
+    ///   sealed to it.
     ///
     ///   Every new note binds the current key, which can differ from the key
     ///   that `clawbackKeyId` names.
@@ -133,8 +191,9 @@ interface IZetoClawback {
     ///   Reverts with {ForcedTransferVerifierNotSet} until a verifier is set,
     ///   with {ClawbackAuthorityNotSet} until a clawback authority is set,
     ///   with `UnknownAuthorityKey` for a `clawbackKeyId` that is not
-    ///   registered, and with {ClawbackNullifierAlreadySpent} for a note that
-    ///   is already spent or seized.
+    ///   registered, with {ClawbackAuthorityRetired} for one that is retired,
+    ///   and with {ClawbackNullifierAlreadySpent} for a note that is already
+    ///   spent or seized.
     /// @param clawbackKeyId The ID of the clawback authority key that
     ///   authorizes the seizure and that the seized notes bind.
     /// @param outputs The new notes. Missing slots are padded with zero.
