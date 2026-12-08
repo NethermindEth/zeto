@@ -260,9 +260,7 @@ abstract contract ZetoFungible is ZetoLockable, ReentrancyGuardUpgradeable {
      * @param data Additional data to be passed to the deposit function.
      *
      *      Overrides must keep `nonReentrant` and the checks-effects-
-     *      interactions ordering documented above. A router that forwards
-     *      this call to a facet by DELEGATECALL satisfies both, because the
-     *      guard is evaluated against the router's own storage.
+     *      interactions ordering documented above.
      *
      * Emits a {UTXOMint} event.
      */
@@ -337,9 +335,7 @@ abstract contract ZetoFungible is ZetoLockable, ReentrancyGuardUpgradeable {
      *      function.
      *
      *      Overrides must keep `nonReentrant` and the checks-effects-
-     *      interactions ordering documented above. A router that forwards
-     *      this call to a facet by DELEGATECALL satisfies both, because the
-     *      guard is evaluated against the router's own storage.
+     *      interactions ordering documented above.
      *
      * Emits a {UTXOWithdraw} event.
      */

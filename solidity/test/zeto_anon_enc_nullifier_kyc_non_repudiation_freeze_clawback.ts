@@ -21,9 +21,9 @@
 //   npm run gen -- -c withdraw_nullifier_kyc_enforced
 //   npm run gen -- -c forced_transfer_nullifier_kyc_enforced
 //
-// Then run:  CIRCUITS_ROOT=<path> PROVING_KEYS_ROOT=<path> npx hardhat test test/zeto_anon_enc_nullifier_kyc_non_repudiation_enforced.ts
+// Then run:  CIRCUITS_ROOT=<path> PROVING_KEYS_ROOT=<path> npx hardhat test test/zeto_anon_enc_nullifier_kyc_non_repudiation_freeze_clawback.ts
 
-import { ethers, upgrades } from "hardhat";
+import { artifacts, ethers, upgrades } from "hardhat";
 import { Signer, BigNumberish, AbiCoder } from "ethers";
 import { expect } from "chai";
 import {
@@ -60,9 +60,17 @@ import { loadProvingKeys } from "./utils";
 import { deployZeto } from "./lib/deploy";
 import { deployFungible } from "../scripts/deploy_upgradeable";
 import { getLinkedContractFactory } from "../scripts/lib/common";
-import { deployDependencies } from "../scripts/tokens/Zeto_AnonEncNullifierKycNonRepudiationEnforced";
+import { deployDependencies } from "../scripts/tokens/Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback";
 
 // ── constants ──
+
+const TOKEN = "Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback";
+// The ID the clawback authority key is registered under. The key is set once,
+// so it is the only ID a seizure can name.
+const CLAWBACK_KEY_ID = 1n;
+// The ID the shared token's arbiter key is registered under. A throwaway key
+// takes ID 1 first, so an event that swaps the two key IDs fails its check.
+const ARBITER_KEY_ID = 2n;
 
 const poseidonHash2 = Poseidon.poseidon2;
 const poseidonHash3 = Poseidon.poseidon3;
@@ -73,7 +81,8 @@ const SMT_HEIGHT_UTXO = 32;
 const SMT_HEIGHT_IDENTITY = 20;
 const SMT_HEIGHT_COMPLIANCE = 20;
 
-const ENF_DOMAIN_TAG =
+// The domain tag the circuits above hash into every clawback nullifier.
+const CLAWBACK_DOMAIN_TAG =
   21455947405572920533869930548514094044543253524099188107381343679564123236615n;
 
 const PROOF_TUPLE = "tuple(uint256[2] pA, uint256[2][2] pB, uint256[2] pC)";
@@ -137,14 +146,14 @@ const complianceProof = (smt: Merkletree, pubKey: BigInt[]) =>
 
 const utxoProof = (smt: Merkletree, hash: BigInt) => smtProof(smt, hash);
 
-function computeEnforcementNullifier(
+function computeClawbackNullifier(
   ecdhPrivKey: BigInt,
   counterpartyPubKey: BigInt[],
   commitment: BigInt,
 ): BigInt {
   const shared = genEcdhSharedKey(ecdhPrivKey, counterpartyPubKey);
   const k0 = poseidonHash2([shared[0], shared[1]]);
-  return poseidonHash3([commitment, k0, ENF_DOMAIN_TAG]);
+  return poseidonHash3([commitment, k0, CLAWBACK_DOMAIN_TAG]);
 }
 
 /** Track UTXO hashes in multiple local SMTs (mirrors on-chain insertions). */
@@ -155,16 +164,16 @@ async function trackUtxos(smts: Merkletree[], ...utxos: UTXO[]) {
   }
 }
 
-// ── ABI encoders (must match Solidity abi.decode in each _decodeProof_*) ──
+// ── ABI encoders (must match abi.decode in KycNonRepudiationFreezeClawbackCodec._decode*) ──
 
 function encodeTransferProof(
   root: BigNumberish,
-  enfNulls: BigInt[],
+  clawbackNulls: BigInt[],
   nonce: BigNumberish,
   ecdhPub: BigNumberish[],
   encRecv: BigNumberish[],
   encArb: BigNumberish[],
-  encEnf: BigNumberish[],
+  encClawback: BigNumberish[],
   proof: object,
 ) {
   return new AbiCoder().encode(
@@ -178,7 +187,7 @@ function encodeTransferProof(
       "uint256[]",
       PROOF_TUPLE,
     ],
-    [root, enfNulls, nonce, ecdhPub, encRecv, encArb, encEnf, proof],
+    [root, clawbackNulls, nonce, ecdhPub, encRecv, encArb, encClawback, proof],
   );
 }
 
@@ -187,7 +196,7 @@ function encodeDepositProof(
   ecdhPub: BigNumberish[],
   encRecv: BigNumberish[],
   encArb: BigNumberish[],
-  encEnf: BigNumberish[],
+  encClawback: BigNumberish[],
   proof: object,
 ) {
   return new AbiCoder().encode(
@@ -199,17 +208,17 @@ function encodeDepositProof(
       "uint256[]",
       PROOF_TUPLE,
     ],
-    [nonce, ecdhPub, encRecv, encArb, encEnf, proof],
+    [nonce, ecdhPub, encRecv, encArb, encClawback, proof],
   );
 }
 
 function encodeWithdrawProof(
   root: BigNumberish,
-  enfNulls: BigInt[],
+  clawbackNulls: BigInt[],
   nonce: BigNumberish,
   ecdhPub: BigNumberish[],
   encArb: BigNumberish[],
-  encEnf: BigNumberish[],
+  encClawback: BigNumberish[],
   proof: object,
 ) {
   return new AbiCoder().encode(
@@ -222,19 +231,19 @@ function encodeWithdrawProof(
       "uint256[]",
       PROOF_TUPLE,
     ],
-    [root, enfNulls, nonce, ecdhPub, encArb, encEnf, proof],
+    [root, clawbackNulls, nonce, ecdhPub, encArb, encClawback, proof],
   );
 }
 
 function encodeForcedTransferProof(
-  enfNulls: BigInt[],
+  clawbackNulls: BigInt[],
   root: BigNumberish,
   enabled: number[],
   nonce: BigNumberish,
   ecdhPub: BigNumberish[],
   encRecv: BigNumberish[],
   encArb: BigNumberish[],
-  encEnf: BigNumberish[],
+  encClawback: BigNumberish[],
   proof: object,
 ) {
   return new AbiCoder().encode(
@@ -249,7 +258,17 @@ function encodeForcedTransferProof(
       "uint256[]",
       PROOF_TUPLE,
     ],
-    [enfNulls, root, enabled, nonce, ecdhPub, encRecv, encArb, encEnf, proof],
+    [
+      clawbackNulls,
+      root,
+      enabled,
+      nonce,
+      ecdhPub,
+      encRecv,
+      encArb,
+      encClawback,
+      proof,
+    ],
   );
 }
 
@@ -258,7 +277,7 @@ function encodeForcedTransferProof(
 interface ProveResult {
   nullifiers?: BigInt[];
   ownerNullifiers?: BigInt[];
-  enfNullifiers: BigInt[];
+  clawbackNullifiers: BigInt[];
   outputCommitments: BigInt[];
   utxosRoot?: BigInt;
   enabledInputs?: number[];
@@ -266,7 +285,7 @@ interface ProveResult {
   ecdhPublicKey: BigNumberish[];
   encRecv?: BigNumberish[];
   encArb?: BigNumberish[];
-  encEnf: BigNumberish[];
+  encClawback: BigNumberish[];
   changeCommitment?: BigInt;
   encodedProof: object;
 }
@@ -294,7 +313,7 @@ async function proveTransfer(
   kycSmt: Merkletree,
   compSmt: Merkletree,
   arbiter: User,
-  enforcer: User,
+  clawbackAuthority: User,
   ephKp: Keypair,
 ): Promise<ProveResult> {
   const inputCommitments = inputs.map((u) => u.hash);
@@ -303,12 +322,12 @@ async function proveTransfer(
       ? ({ hash: 0n, value: 0, salt: 0n } as UTXO)
       : newNullifier(u, sender),
   );
-  const enfNullifiers = inputCommitments.map((c) =>
+  const clawbackNullifiers = inputCommitments.map((c) =>
     c === 0n
       ? (0n as BigInt)
-      : computeEnforcementNullifier(
+      : computeClawbackNullifier(
           sender.babyJubPrivateKey,
-          enforcer.babyJubPublicKey,
+          clawbackAuthority.babyJubPublicKey,
           c,
         ),
   );
@@ -329,7 +348,7 @@ async function proveTransfer(
     "anon_enc_nullifier_kyc_non_repudiation_enforced",
     {
       ownerNullifiers: nullifiers.map((n) => n.hash),
-      enforcementNullifiers: enfNullifiers,
+      enforcementNullifiers: clawbackNullifiers,
       inputCommitments,
       inputValues: inputs.map((u) => BigInt(u.value || 0)),
       inputSalts: inputs.map((u) => u.salt || 0n),
@@ -346,7 +365,7 @@ async function proveTransfer(
       outputSalts: outputs.map((u) => u.salt || 0n),
       outputOwnerPublicKeys: outputOwners.map((o) => o.babyJubPublicKey),
       arbiterPublicKey: arbiter.babyJubPublicKey,
-      enforcerPublicKey: enforcer.babyJubPublicKey,
+      enforcerPublicKey: clawbackAuthority.babyJubPublicKey,
       ...stringifyBigInts({
         encryptionNonce,
         ecdhPrivateKey: formatPrivKeyForBabyJub(ephKp.privKey),
@@ -356,14 +375,14 @@ async function proveTransfer(
 
   return {
     nullifiers: nullifiers.map((n) => n.hash),
-    enfNullifiers,
+    clawbackNullifiers,
     outputCommitments: outputs.map((u) => u.hash),
     utxosRoot: utxoProofs[0].root,
     encryptionNonce,
     ecdhPublicKey: publicSignals.slice(0, 2),
     encRecv: publicSignals.slice(2, 10),
     encArb: publicSignals.slice(10, 26),
-    encEnf: publicSignals.slice(26, 42),
+    encClawback: publicSignals.slice(26, 42),
     encodedProof,
   };
 }
@@ -374,7 +393,7 @@ async function proveDeposit(
   kycSmt: Merkletree,
   compSmt: Merkletree,
   arbiter: User,
-  enforcer: User,
+  clawbackAuthority: User,
   ephKp: Keypair,
 ): Promise<ProveResult> {
   const encryptionNonce = newEncryptionNonce() as BigNumberish;
@@ -397,7 +416,7 @@ async function proveDeposit(
       complianceRoot: compProofs[0].root,
       complianceMerkleProof: compProofs.map((p) => p.siblings),
       arbiterPublicKey: arbiter.babyJubPublicKey,
-      enforcerPublicKey: enforcer.babyJubPublicKey,
+      enforcerPublicKey: clawbackAuthority.babyJubPublicKey,
       ...stringifyBigInts({
         encryptionNonce,
         ecdhPrivateKey: formatPrivKeyForBabyJub(ephKp.privKey),
@@ -407,13 +426,13 @@ async function proveDeposit(
 
   // publicSignals[0] = amount (circuit output "out")
   return {
-    enfNullifiers: [],
+    clawbackNullifiers: [],
     outputCommitments: outputs.map((u) => u.hash),
     encryptionNonce,
     ecdhPublicKey: publicSignals.slice(1, 3),
     encRecv: publicSignals.slice(3, 11),
     encArb: publicSignals.slice(11, 27),
-    encEnf: publicSignals.slice(27, 43),
+    encClawback: publicSignals.slice(27, 43),
     encodedProof,
   };
 }
@@ -427,7 +446,7 @@ async function proveWithdraw(
   kycSmt: Merkletree,
   compSmt: Merkletree,
   arbiter: User,
-  enforcer: User,
+  clawbackAuthority: User,
   ephKp: Keypair,
   // The address the contract will pay the ERC-20 to. It is a bound public
   // signal, so a proof is only usable by the account that submits as this
@@ -436,10 +455,10 @@ async function proveWithdraw(
 ): Promise<ProveResult> {
   const inputCommitments = inputs.map((u) => u.hash);
   const ownerNullifiers = inputs.map((u) => newNullifier(u, sender).hash);
-  const enfNullifiers = inputCommitments.map((c) =>
-    computeEnforcementNullifier(
+  const clawbackNullifiers = inputCommitments.map((c) =>
+    computeClawbackNullifier(
       sender.babyJubPrivateKey,
-      enforcer.babyJubPublicKey,
+      clawbackAuthority.babyJubPublicKey,
       c,
     ),
   );
@@ -462,14 +481,14 @@ async function proveWithdraw(
     {
       amount,
       ownerNullifiers,
-      enforcementNullifiers: enfNullifiers,
+      enforcementNullifiers: clawbackNullifiers,
       outputCommitments: [changeOutput.hash],
       utxosRoot: utxoProofs[0].root,
       identitiesRoot: kycProofs[0].root,
       complianceRoot: compProofs[0].root,
       enabledInputs: ownerNullifiers.map((n) => (n !== 0n ? 1 : 0)),
       arbiterPublicKey: arbiter.babyJubPublicKey,
-      enforcerPublicKey: enforcer.babyJubPublicKey,
+      enforcerPublicKey: clawbackAuthority.babyJubPublicKey,
       recipient: BigInt(recipient ?? sender.ethAddress),
       inputCommitments,
       inputValues: inputs.map((u) => BigInt(u.value || 0)),
@@ -490,14 +509,14 @@ async function proveWithdraw(
 
   return {
     ownerNullifiers,
-    enfNullifiers,
+    clawbackNullifiers,
     outputCommitments: [changeOutput.hash],
     changeCommitment: changeOutput.hash,
     utxosRoot: utxoProofs[0].root,
     encryptionNonce,
     ecdhPublicKey: publicSignals.slice(0, 2),
     encArb: publicSignals.slice(2, 18), // 16 elements (14-element plaintext)
-    encEnf: publicSignals.slice(18, 34), // 16 elements (14-element plaintext)
+    encClawback: publicSignals.slice(18, 34), // 16 elements (14-element plaintext)
     encodedProof,
   };
 }
@@ -511,13 +530,13 @@ async function proveForcedTransfer(
   kycSmt: Merkletree,
   compSmt: Merkletree,
   arbiter: User,
-  enforcer: User,
+  clawbackAuthority: User,
   ephKp: Keypair,
 ): Promise<ProveResult> {
   const inputCommitments = inputs.map((u) => u.hash);
-  const enfNullifiers = inputCommitments.map((c) =>
-    computeEnforcementNullifier(
-      enforcer.babyJubPrivateKey,
+  const clawbackNullifiers = inputCommitments.map((c) =>
+    computeClawbackNullifier(
+      clawbackAuthority.babyJubPrivateKey,
       seizedOwner.babyJubPublicKey,
       c,
     ),
@@ -540,19 +559,19 @@ async function proveForcedTransfer(
   const { encodedProof, publicSignals } = await generateProof(
     "forced_transfer_nullifier_kyc_enforced",
     {
-      enforcementNullifiers: enfNullifiers,
+      enforcementNullifiers: clawbackNullifiers,
       outputCommitments: outputs.map((u) => u.hash),
       utxosRoot: utxoProofs[0].root,
       identitiesRoot: kycProofs[0].root,
       complianceRoot: compProofs[0].root,
       enabledInputs,
-      enforcerPublicKey: enforcer.babyJubPublicKey,
+      enforcerPublicKey: clawbackAuthority.babyJubPublicKey,
       arbiterPublicKey: arbiter.babyJubPublicKey,
       inputCommitments,
       inputValues: inputs.map((u) => BigInt(u.value || 0)),
       inputSalts: inputs.map((u) => u.salt || 0n),
       seizedOwnerPublicKey: seizedOwner.babyJubPublicKey,
-      enforcerPrivateKey: enforcer.formattedPrivateKey,
+      enforcerPrivateKey: clawbackAuthority.formattedPrivateKey,
       utxosMerkleProof: utxoProofs.map((p) => p.siblings),
       identitiesMerkleProof: kycProofs.map((p) => p.siblings),
       complianceMerkleProof: compProofs.map((p) => p.siblings),
@@ -567,7 +586,7 @@ async function proveForcedTransfer(
   );
 
   return {
-    enfNullifiers,
+    clawbackNullifiers,
     outputCommitments: outputs.map((u) => u.hash),
     enabledInputs,
     utxosRoot: utxoProofs[0].root,
@@ -575,7 +594,7 @@ async function proveForcedTransfer(
     ecdhPublicKey: publicSignals.slice(0, 2),
     encRecv: publicSignals.slice(2, 10),
     encArb: publicSignals.slice(10, 26),
-    encEnf: publicSignals.slice(26, 42),
+    encClawback: publicSignals.slice(26, 42),
     encodedProof,
   };
 }
@@ -605,13 +624,13 @@ function findEvent(zeto: any, result: any, name: string) {
 
 // ── test suite ──
 
-describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repudiation, and seizure", function () {
+describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance, non-repudiation, freeze and clawback", function () {
   let deployer: Signer;
   let Alice: User;
   let Bob: User;
   let Charlie: User;
   let Arbiter: User;
-  let Enforcer: User;
+  let ClawbackAuthority: User;
   let erc20: any;
   let zeto: any;
 
@@ -632,11 +651,9 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     Bob = await newUser(b);
     Charlie = await newUser(c);
     Arbiter = await newUser(e);
-    Enforcer = await newUser(f);
+    ClawbackAuthority = await newUser(f);
 
-    ({ deployer, zeto, erc20 } = await deployZeto(
-      "Zeto_AnonEncNullifierKycNonRepudiationEnforced",
-    ));
+    ({ deployer, zeto, erc20 } = await deployZeto(TOKEN));
 
     // Register identities (KYC)
     for (const user of [Alice, Bob, Charlie]) {
@@ -649,8 +666,11 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     // first, so no later block depends on the order the file happens to be in.
     // The one case that needs them unset deploys its own token.
     await (
-      await zeto.connect(deployer).setEnforcer(Enforcer.babyJubPublicKey)
+      await zeto
+        .connect(deployer)
+        .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
     ).wait();
+    await (await zeto.connect(deployer).setArbiter(genKeypair().pubKey)).wait();
     await (
       await zeto.connect(deployer).setArbiter(Arbiter.babyJubPublicKey)
     ).wait();
@@ -679,6 +699,14 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         STATUS_ACTIVE,
       );
     }
+    // The proof paths need the all-active root on-chain, so it is set here
+    // rather than by whichever block runs first.
+    const activeRoot = (
+      await complianceProof(smtCompAllActive, Alice.babyJubPublicKey)
+    ).root;
+    await (
+      await zeto.connect(deployer).setComplianceRoot(activeRoot, "0x")
+    ).wait();
 
     // Compliance: Alice FROZEN, Bob+Charlie ACTIVE
     smtCompAliceFrozen = new Merkletree(
@@ -740,6 +768,33 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     );
   });
 
+  /**
+   * A token whose forced-transfer verifier is not registered. The suite's
+   * deployment helper registers it, so this deploys the proxy itself.
+   */
+  async function deployWithoutForcedTransferVerifier() {
+    const {
+      deployer: d,
+      args,
+      libraries,
+      forcedTransferVerifier,
+    } = await deployDependencies();
+    const factory = await getLinkedContractFactory(TOKEN, libraries);
+    // The implementation calls `_disableInitializers()` in its constructor,
+    // so `initialize` only ever runs behind a proxy.
+    const proxy = await upgrades.deployProxy(factory.connect(d), args, {
+      kind: "uups",
+      initializer: "initialize",
+      unsafeAllow: ["delegatecall", "external-library-linking"],
+    } as any);
+    await proxy.waitForDeployment();
+    const token: any = await ethers.getContractAt(
+      TOKEN,
+      await proxy.getAddress(),
+    );
+    return { d, token, forcedTransferVerifier };
+  }
+
   // ── deployment and admin ──
 
   describe("deployment and admin", function () {
@@ -747,33 +802,155 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     // the cases about establishing them run against a token of their own
     // rather than depending on this block running before the rest of the file.
     async function freshToken() {
-      const { deployer: d, zeto: token } = await deployZeto(
-        "Zeto_AnonEncNullifierKycNonRepudiationEnforced",
-      );
+      const { deployer: d, zeto: token } = await deployZeto(TOKEN);
       return { d, token };
     }
 
-    it("transfer reverts with EnforcerNotSet before setEnforcer", async function () {
-      const { token } = await freshToken();
-      await expect(
-        token
-          .connect(Alice.signer)
-          .transfer([1], [1], DUMMY_TRANSFER_PROOF, "0x"),
-      ).to.be.revertedWithCustomError(token, "EnforcerNotSet");
+    /**
+     * One call per proof path, each with a proof that the authority checks
+     * run before. The transfer and withdraw proofs must decode as far as
+     * their clawback nullifiers, which are recorded first.
+     */
+    function everyProofPath(token: any) {
+      return [
+        () =>
+          token
+            .connect(Alice.signer)
+            .transfer([1], [1], DUMMY_TRANSFER_PROOF, "0x"),
+        () => token.connect(Alice.signer).deposit(1, [1, 2], "0x", "0x"),
+        () =>
+          token
+            .connect(Alice.signer)
+            .withdraw(1, [1], 2, DUMMY_TRANSFER_PROOF, "0x"),
+        () =>
+          token
+            .connect(deployer)
+            .forcedTransfer(CLAWBACK_KEY_ID, [1], "0x", "0x"),
+      ];
+    }
+
+    it("every proof path reverts with ArbiterNotSet until an arbiter is set", async function () {
+      const { d, token } = await freshToken();
+      await (
+        await token
+          .connect(d)
+          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
+      ).wait();
+      for (const call of everyProofPath(token)) {
+        await expect(call()).to.be.revertedWithCustomError(
+          token,
+          "ArbiterNotSet",
+        );
+      }
+
+      // With the arbiter set, the same call gets past the check and fails on
+      // the placeholder proof instead.
+      await (
+        await token.connect(d).setArbiter(Arbiter.babyJubPublicKey)
+      ).wait();
+      await expect(everyProofPath(token)[0]())
+        .to.be.revertedWithCustomError(token, "InvalidProofFieldArity")
+        .withArgs(8, 1);
     });
 
-    it("setEnforcer sets key and emits event; second call reverts", async function () {
+    it("every proof path reverts with ClawbackAuthorityNotSet until a clawback authority is set", async function () {
       const { d, token } = await freshToken();
-      await expect(token.connect(d).setEnforcer(Enforcer.babyJubPublicKey))
-        .to.emit(token, "EnforcerSet")
-        .withArgs(Enforcer.babyJubPublicKey);
-      const key = await token.getEnforcer();
-      expect(key[0]).to.equal(Enforcer.babyJubPublicKey[0]);
-      expect(key[1]).to.equal(Enforcer.babyJubPublicKey[1]);
+      await (
+        await token.connect(d).setArbiter(Arbiter.babyJubPublicKey)
+      ).wait();
+      for (const call of everyProofPath(token)) {
+        await expect(call()).to.be.revertedWithCustomError(
+          token,
+          "ClawbackAuthorityNotSet",
+        );
+      }
+
+      await (
+        await token
+          .connect(d)
+          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
+      ).wait();
+      await expect(everyProofPath(token)[0]())
+        .to.be.revertedWithCustomError(token, "InvalidProofFieldArity")
+        .withArgs(8, 1);
+    });
+
+    it("forcedTransfer reverts with ForcedTransferVerifierNotSet until the verifier is registered", async function () {
+      const { d, token, forcedTransferVerifier } =
+        await deployWithoutForcedTransferVerifier();
+      await (
+        await token
+          .connect(d)
+          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
+      ).wait();
+      await (
+        await token.connect(d).setArbiter(Arbiter.babyJubPublicKey)
+      ).wait();
+      expect(await token.getForcedTransferVerifier()).to.equal(
+        ethers.ZeroAddress,
+      );
+      await expect(
+        token.connect(d).forcedTransfer(CLAWBACK_KEY_ID, [1], "0x", "0x"),
+      ).to.be.revertedWithCustomError(token, "ForcedTransferVerifierNotSet");
 
       await expect(
-        token.connect(d).setEnforcer(Enforcer.babyJubPublicKey),
-      ).to.be.revertedWithCustomError(token, "EnforcerAlreadySet");
+        token.connect(d).setForcedTransferVerifier(forcedTransferVerifier),
+      )
+        .to.emit(token, "ForcedTransferVerifierSet")
+        .withArgs(forcedTransferVerifier);
+      expect(await token.getForcedTransferVerifier()).to.equal(
+        forcedTransferVerifier,
+      );
+      // Past the verifier check, the call reaches the codec, which refuses
+      // a proof with one clawback nullifier.
+      const oneNullifier = encodeForcedTransferProof(
+        [0n],
+        0,
+        [0, 0],
+        0,
+        [0, 0],
+        [],
+        [],
+        [],
+        {
+          pA: [0, 0],
+          pB: [
+            [0, 0],
+            [0, 0],
+          ],
+          pC: [0, 0],
+        },
+      );
+      await expect(
+        token
+          .connect(d)
+          .forcedTransfer(CLAWBACK_KEY_ID, [1], oneNullifier, "0x"),
+      )
+        .to.be.revertedWithCustomError(token, "InvalidProofFieldArity")
+        .withArgs(2, 1);
+      await expect(
+        token.connect(d).setForcedTransferVerifier(forcedTransferVerifier),
+      ).to.be.revertedWithCustomError(
+        token,
+        "ForcedTransferVerifierAlreadySet",
+      );
+    });
+
+    it("setClawbackAuthority registers the key once", async function () {
+      const { d, token } = await freshToken();
+      await expect(
+        token
+          .connect(d)
+          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+      )
+        .to.emit(token, "ClawbackAuthorityUpdated")
+        .withArgs(ClawbackAuthority.babyJubPublicKey, CLAWBACK_KEY_ID);
+
+      await expect(
+        token
+          .connect(d)
+          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+      ).to.be.revertedWithCustomError(token, "ClawbackAuthorityAlreadySet");
     });
 
     it("setArbiter rotates key and increments keyId", async function () {
@@ -783,21 +960,35 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         .withArgs(Arbiter.babyJubPublicKey, 1);
       expect(await token.getArbiterKeyId()).to.equal(1);
 
-      // Rotate — keyId increments
+      // Rotate — keyId increments, and the first key stays resolvable.
       const tmpArbiter = await newUser((await ethers.getSigners())[7]);
       await expect(token.connect(d).setArbiter(tmpArbiter.babyJubPublicKey))
         .to.emit(token, "ArbiterUpdated")
         .withArgs(tmpArbiter.babyJubPublicKey, 2);
       expect(await token.getArbiterKeyId()).to.equal(2);
+      expect(await token.getArbiter()).to.deep.equal(
+        tmpArbiter.babyJubPublicKey,
+      );
+      expect(await token.getArbiterKey(1)).to.deep.equal(
+        Arbiter.babyJubPublicKey,
+      );
     });
 
     it("setComplianceRoot updates root and emits event", async function () {
-      const root = (
+      const activeRoot = (
         await complianceProof(smtCompAllActive, Alice.babyJubPublicKey)
       ).root;
-      await expect(
-        zeto.connect(deployer).setComplianceRoot(root, "0x"),
-      ).to.emit(zeto, "ComplianceRootUpdated");
+      const frozenRoot = (
+        await complianceProof(smtCompAliceFrozen, Alice.babyJubPublicKey)
+      ).root;
+      await expect(zeto.connect(deployer).setComplianceRoot(frozenRoot, "0x"))
+        .to.emit(zeto, "ComplianceRootUpdated")
+        .withArgs(activeRoot, frozenRoot, "0x");
+      expect(await zeto.getComplianceRoot()).to.equal(frozenRoot);
+
+      await (
+        await zeto.connect(deployer).setComplianceRoot(activeRoot, "0x")
+      ).wait();
     });
   });
 
@@ -820,34 +1011,32 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       ["y at the field bound", [1n, FIELD]],
     ];
 
-    it("setEnforcer rejects an unusable key and stays configurable", async function () {
-      // A fresh token, so the shared fixture's set-once enforcer is untouched.
-      const { deployer: d, zeto: fresh } = await deployZeto(
-        "Zeto_AnonEncNullifierKycNonRepudiationEnforced",
-      );
+    it("setClawbackAuthority rejects an unusable key and stays configurable", async function () {
+      // A fresh token, so the shared fixture's set-once key is untouched.
+      const { deployer: d, zeto: fresh } = await deployZeto(TOKEN);
 
-      // setEnforcer is irreversible, so a key off the curve would latch
-      // enforcerSet = true and leave every proof path permanently unusable.
-      await expect(fresh.connect(d).setEnforcer([0n, 1n]))
+      // setClawbackAuthority is set-once, so a key off the curve would latch
+      // and leave every proof path permanently unusable.
+      await expect(fresh.connect(d).setClawbackAuthority([0n, 1n]))
         .to.be.revertedWithCustomError(fresh, "InvalidBabyJubKey")
         .withArgs(0n, 1n);
 
-      // The set-once slot was not consumed, so the real key still lands.
-      await expect(fresh.connect(d).setEnforcer(Enforcer.babyJubPublicKey))
-        .to.emit(fresh, "EnforcerSet")
-        .withArgs(Enforcer.babyJubPublicKey);
-      const stored = await fresh.getEnforcer();
-      expect(stored[0]).to.equal(Enforcer.babyJubPublicKey[0]);
-      expect(stored[1]).to.equal(Enforcer.babyJubPublicKey[1]);
+      // The set-once slot was not consumed, so the real key still lands
+      // under the first ID.
+      await expect(
+        fresh
+          .connect(d)
+          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+      )
+        .to.emit(fresh, "ClawbackAuthorityUpdated")
+        .withArgs(ClawbackAuthority.babyJubPublicKey, CLAWBACK_KEY_ID);
     });
 
-    it("setEnforcer rejects every unusable key shape", async function () {
-      const { deployer: d, zeto: fresh } = await deployZeto(
-        "Zeto_AnonEncNullifierKycNonRepudiationEnforced",
-      );
+    it("setClawbackAuthority rejects every unusable key shape", async function () {
+      const { deployer: d, zeto: fresh } = await deployZeto(TOKEN);
       for (const [label, key] of BAD_KEYS) {
         await expect(
-          fresh.connect(d).setEnforcer(key),
+          fresh.connect(d).setClawbackAuthority(key),
           label,
         ).to.be.revertedWithCustomError(fresh, "InvalidBabyJubKey");
       }
@@ -870,182 +1059,102 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     });
 
     it("both setters still accept a real on-curve key", async function () {
+      const { deployer: d, zeto: fresh } = await deployZeto(TOKEN);
+      await expect(fresh.connect(d).setArbiter(Arbiter.babyJubPublicKey))
+        .to.emit(fresh, "ArbiterUpdated")
+        .withArgs(Arbiter.babyJubPublicKey, 1);
       await expect(
-        zeto.connect(deployer).setArbiter(Arbiter.babyJubPublicKey),
-      ).to.emit(zeto, "ArbiterUpdated");
-      const { deployer: d, zeto: fresh } = await deployZeto(
-        "Zeto_AnonEncNullifierKycNonRepudiationEnforced",
-      );
-      await expect(fresh.connect(d).setEnforcer(Enforcer.babyJubPublicKey))
-        .to.emit(fresh, "EnforcerSet")
-        .withArgs(Enforcer.babyJubPublicKey);
+        fresh
+          .connect(d)
+          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+      )
+        .to.emit(fresh, "ClawbackAuthorityUpdated")
+        .withArgs(ClawbackAuthority.babyJubPublicKey, CLAWBACK_KEY_ID);
     });
   });
 
-  // ── codec and facet address validation ──
+  // ── upgrade and configuration surface ──
 
-  describe("codec and facet address validation", function () {
-    // Both setters store a call target that is later reached through a low-level
-    // call. `_forwardToFacet` DELEGATECALLs the facet and `_callCodec`
-    // STATICCALLs the codec, and both of those succeed with empty return data
-    // against an account that holds no code, so a codeless target is not
-    // reported as an error anywhere downstream.
+  describe("upgrade and configuration surface", function () {
+    it("the compiled ABI has no codec or facet setter and carries all four operation events", async function () {
+      const { abi } = await artifacts.readArtifact(TOKEN);
+      const named = (type: string) =>
+        abi.filter((e: any) => e.type === type).map((e: any) => e.name);
 
-    /** An externally owned account — a non-zero address that holds no code. */
-    async function eoaAddress(): Promise<string> {
-      return await (await ethers.getSigners())[9].getAddress();
-    }
-
-    /**
-     * A router with neither the codec nor the transfer facet configured. The
-     * suite's deployment helper wires both with real contracts, so on every
-     * token it returns the set-once codec slot is already consumed.
-     */
-    async function deployUnconfiguredRouter() {
-      const {
-        deployer: d,
-        args,
-        libraries,
-        codec,
-        transferFacet,
-      } = await deployDependencies();
-      const factory = await getLinkedContractFactory(
-        "Zeto_AnonEncNullifierKycNonRepudiationEnforced",
-        libraries,
-      );
-      // The implementation calls `_disableInitializers()` in its constructor,
-      // so `initialize` only ever runs behind a proxy.
-      const proxy = await upgrades.deployProxy(factory.connect(d), args, {
-        kind: "uups",
-        initializer: "initialize",
-        unsafeAllow: ["delegatecall", "external-library-linking"],
-      } as any);
-      await proxy.waitForDeployment();
-      const router: any = await ethers.getContractAt(
-        "Zeto_AnonEncNullifierKycNonRepudiationEnforced",
-        await proxy.getAddress(),
-      );
-      return { d, router, codec, transferFacet };
-    }
-
-    it("setTransferFacet rejects an EOA, so a successful receipt still means a real transfer", async function () {
-      const { deployer: d, zeto: fresh } = await deployZeto(
-        "Zeto_AnonEncNullifierKycNonRepudiationEnforced",
-      );
-      await (
-        await fresh.connect(d).setEnforcer(Enforcer.babyJubPublicKey)
-      ).wait();
-      const eoa = await eoaAddress();
-
-      // DELEGATECALL to a codeless account returns success with zero return
-      // data, so the facet address has to be checked for code when it is set.
-      await expect(fresh.connect(d).setTransferFacet(eoa))
-        .to.be.revertedWithCustomError(fresh, "NotAContract")
-        .withArgs(eoa);
-
-      // The real facet is therefore still installed, so transfer reaches it and
-      // rejects the bogus proof. Had the EOA been accepted, this transaction
-      // would produce a status-1 receipt with no event and no state change,
-      // which a domain plugin reads as a completed transfer.
-      await expect(
-        fresh
-          .connect(Alice.signer)
-          .transfer([1], [1], DUMMY_TRANSFER_PROOF, "0x"),
-      ).to.be.reverted;
+      expect(named("function")).to.not.include("setCodec");
+      expect(named("function")).to.not.include("setTransferFacet");
+      // Positive control: the same lookup does find the token's own setters.
+      expect(named("function")).to.include.members([
+        "setArbiter",
+        "setClawbackAuthority",
+        "setForcedTransferVerifier",
+      ]);
+      expect(named("event")).to.include.members([
+        "UTXOTransferFreezeClawback",
+        "UTXODepositFreezeClawback",
+        "UTXOWithdrawFreezeClawback",
+        "UTXOForcedTransferFreezeClawback",
+      ]);
     });
 
-    it("setCodec rejects an EOA, so the set-once slot cannot be bricked", async function () {
-      const { d, router, codec } = await deployUnconfiguredRouter();
-      const eoa = await eoaAddress();
-
-      // The codec slot is set-once, so a codeless address would latch
-      // permanently: a STATICCALL to it returns success with zero return data,
-      // and there is no way to replace the codec short of a UUPS upgrade.
-      await expect(router.connect(d).setCodec(eoa))
-        .to.be.revertedWithCustomError(router, "NotAContract")
-        .withArgs(eoa);
-
-      // The set-once slot was not consumed, so the real codec still lands.
-      await (await router.connect(d).setCodec(codec)).wait();
-      await expect(
-        router.connect(d).setCodec(codec),
-      ).to.be.revertedWithCustomError(router, "CodecAlreadySet");
-    });
-
-    it("both setters still reject the zero address", async function () {
-      const { d, router } = await deployUnconfiguredRouter();
-      await expect(
-        router.connect(d).setCodec(ethers.ZeroAddress),
-      ).to.be.revertedWithCustomError(router, "NotAContract");
-      await expect(
-        router.connect(d).setTransferFacet(ethers.ZeroAddress),
-      ).to.be.revertedWithCustomError(router, "NotAContract");
-    });
-
-    it("the facet refuses its own initialize", async function () {
-      // The facet overrides initialize to revert. That is not only about the
-      // error it raises: the override is what keeps the inherited initializer
-      // body out of the facet's bytecode, worth about 6.6 KiB against the
-      // EIP-170 limit this token was split in two to respect.
-      const { transferFacet } = await deployUnconfiguredRouter();
-      const facet = await ethers.getContractAt(
-        "Zeto_AENKNRETransferFacet",
-        transferFacet,
+    it("initialize reverts on the implementation and on a second call", async function () {
+      // The token has no constructor of its own. The lock comes from the
+      // `_disableInitializers()` it inherits, which stops a takeover of the
+      // bare implementation.
+      const { args, libraries } = await deployDependencies();
+      const impl: any = await (
+        await getLinkedContractFactory(TOKEN, libraries)
+      ).deploy();
+      await expect(impl.initialize(...args)).to.be.revertedWithCustomError(
+        impl,
+        "InvalidInitialization",
       );
-      await expect(
-        facet.initialize("n", "s", ethers.ZeroAddress, {
-          verifier: ethers.ZeroAddress,
-          batchVerifier: ethers.ZeroAddress,
-          depositVerifier: ethers.ZeroAddress,
-          withdrawVerifier: ethers.ZeroAddress,
-          batchWithdrawVerifier: ethers.ZeroAddress,
-          lockVerifier: ethers.ZeroAddress,
-          batchLockVerifier: ethers.ZeroAddress,
-          burnVerifier: ethers.ZeroAddress,
-          batchBurnVerifier: ethers.ZeroAddress,
-          forcedTransferVerifier: ethers.ZeroAddress,
-        } as any),
-      ).to.be.revertedWithCustomError(facet, "InitializationDisabled");
+      await expect(zeto.initialize(...args)).to.be.revertedWithCustomError(
+        zeto,
+        "InvalidInitialization",
+      );
     });
 
-    // Owner gating was tested for forcedTransfer and for nothing else, while
-    // setEnforcer is irreversible and setCodec is one-shot.
-    it("the configuration setters are owner-only", async function () {
-      const { d, router, codec, transferFacet } =
-        await deployUnconfiguredRouter();
+    it("the configuration setters and the upgrade are owner-only", async function () {
+      const { d, token, forcedTransferVerifier } =
+        await deployWithoutForcedTransferVerifier();
       const stranger = Alice.signer;
       const strangerAddr = await stranger.getAddress();
 
       for (const call of [
-        () => router.connect(stranger).setCodec(codec),
-        () => router.connect(stranger).setTransferFacet(transferFacet),
-        () => router.connect(stranger).setEnforcer(Enforcer.babyJubPublicKey),
-        () => router.connect(stranger).setArbiter(Arbiter.babyJubPublicKey),
+        () =>
+          token
+            .connect(stranger)
+            .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+        () => token.connect(stranger).setArbiter(Arbiter.babyJubPublicKey),
+        () =>
+          token
+            .connect(stranger)
+            .setForcedTransferVerifier(forcedTransferVerifier),
+        () => token.connect(stranger).setComplianceRoot(1, "0x"),
+        () => token.connect(stranger).upgradeToAndCall(strangerAddr, "0x"),
       ]) {
         await expect(call())
-          .to.be.revertedWithCustomError(router, "OwnableUnauthorizedAccount")
+          .to.be.revertedWithCustomError(token, "OwnableUnauthorizedAccount")
           .withArgs(strangerAddr);
       }
 
       // None of the one-shot slots was consumed by the refused calls.
-      await (await router.connect(d).setCodec(codec)).wait();
       await (
-        await router.connect(d).setEnforcer(Enforcer.babyJubPublicKey)
+        await token
+          .connect(d)
+          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
       ).wait();
-    });
-
-    it("both setters accept a deployed contract", async function () {
-      const { d, router, codec, transferFacet } =
-        await deployUnconfiguredRouter();
-      await (await router.connect(d).setCodec(codec)).wait();
-      await (await router.connect(d).setTransferFacet(transferFacet)).wait();
+      await (
+        await token.connect(d).setForcedTransferVerifier(forcedTransferVerifier)
+      ).wait();
     });
   });
 
   // ── deposit ──
 
   describe("deposit", function () {
-    it("deposits ERC-20 into two UTXOs; arbiter decrypts deposit ciphertext", async function () {
+    it("deposits ERC-20 into two UTXOs; both authorities decrypt the deposit event's ciphertext", async function () {
       this.timeout(600000);
       const utxo30 = newUTXO(30, Alice);
       const utxo70 = newUTXO(70, Alice);
@@ -1062,7 +1171,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
@@ -1077,7 +1186,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
               dp.ecdhPublicKey,
               dp.encRecv!,
               dp.encArb!,
-              dp.encEnf,
+              dp.encClawback,
               dp.encodedProof,
             ),
             "0x",
@@ -1087,17 +1196,46 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
 
       await trackUtxos([smtAlice, smtBob], utxo30, utxo70);
 
+      // The ciphertext event follows the UTXOMint that {_mint} emits.
+      const names = result!.logs
+        .map((l: any) => zeto.interface.parseLog(l)?.name)
+        .filter(Boolean);
+      expect(names).to.deep.equal(["UTXOMint", "UTXODepositFreezeClawback"]);
+      const ev = findEvent(zeto, result!, "UTXODepositFreezeClawback");
+      expect(ev!.args.outputs).to.deep.equal(dp.outputCommitments);
+      expect(ev!.args.arbiterKeyId).to.equal(ARBITER_KEY_ID);
+      expect(ev!.args.clawbackKeyId).to.equal(CLAWBACK_KEY_ID);
+      expect(ev!.args.submitter).to.equal(Alice.ethAddress);
+
       // Arbiter decrypts 14-element plaintext (input fields zeroed per deposit schema)
       const arbPlain = decryptAuthority(
-        dp.encArb!,
+        ev!.args.encryptedValuesForArbiter,
         Arbiter.babyJubPrivateKey,
         ephKp.pubKey,
-        BigInt(dp.encryptionNonce),
+        ev!.args.encryptionNonce,
       );
       expect(arbPlain[2]).to.equal(0n); // in1Value zeroed
       expect(arbPlain[3]).to.equal(0n); // in1Salt zeroed
       expect(arbPlain[10]).to.equal(30n); // out1Value
       expect(arbPlain[12]).to.equal(70n); // out2Value
+
+      const cbPlain = decryptAuthority(
+        ev!.args.encryptedValuesForClawbackAuthority,
+        ClawbackAuthority.babyJubPrivateKey,
+        ephKp.pubKey,
+        ev!.args.encryptionNonce,
+      );
+      expect(cbPlain).to.deep.equal(arbPlain);
+
+      // Alice decrypts her first output from the receiver ciphertext.
+      const alicePlain = poseidonDecrypt(
+        toBigInts(ev!.args.encryptedValuesForReceiver).slice(0, 4),
+        genEcdhSharedKey(Alice.babyJubPrivateKey, ephKp.pubKey),
+        ev!.args.encryptionNonce,
+        2,
+      );
+      expect(alicePlain[0]).to.equal(30n);
+      expect(alicePlain[1]).to.equal(utxo30.salt);
     });
   });
 
@@ -1106,7 +1244,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
   describe("transfer", function () {
     let utxoBob50: UTXO;
     let utxoAliceChange50: UTXO;
-    let transferEnfNullifiers: BigInt[];
+    let transferClawbackNullifiers: BigInt[];
     let transferOwnerNullifiers: BigInt[];
 
     it("transfers Alice→Bob; all three ciphertext streams decryptable; both nullifier types marked", async function () {
@@ -1131,11 +1269,11 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
       transferOwnerNullifiers = tp.nullifiers!;
-      transferEnfNullifiers = tp.enfNullifiers;
+      transferClawbackNullifiers = tp.clawbackNullifiers;
 
       const result = await (
         await zeto.connect(Alice.signer).transfer(
@@ -1143,12 +1281,12 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           tp.outputCommitments.filter((c) => c !== 0n),
           encodeTransferProof(
             tp.utxosRoot!,
-            tp.enfNullifiers,
+            tp.clawbackNullifiers,
             tp.encryptionNonce,
             tp.ecdhPublicKey,
             tp.encRecv!,
             tp.encArb!,
-            tp.encEnf,
+            tp.encClawback,
             tp.encodedProof,
           ),
           "0x",
@@ -1156,9 +1294,11 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       ).wait();
 
       // Verify event shape
-      const ev = findEvent(zeto, result!, "UTXOTransferNonRepudiationEnforced");
+      const ev = findEvent(zeto, result!, "UTXOTransferFreezeClawback");
       expect(ev).to.not.be.undefined;
-      expect(ev!.args.arbiterKeyId).to.equal(await zeto.getArbiterKeyId());
+      expect(ev!.args.arbiterKeyId).to.equal(ARBITER_KEY_ID);
+      expect(ev!.args.clawbackKeyId).to.equal(CLAWBACK_KEY_ID);
+      expect(ev!.args.clawbackNullifiers).to.deep.equal(tp.clawbackNullifiers);
 
       // Arbiter decrypts full 14-element plaintext
       const arbPlain = decryptAuthority(
@@ -1173,14 +1313,14 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       expect(arbPlain[10]).to.equal(50n); // out1Value (Bob)
       expect(arbPlain[12]).to.equal(50n); // out2Value (Alice change)
 
-      // Enforcer decrypts identical plaintext via different ECDH key
-      const enfPlain = decryptAuthority(
-        ev!.args.encryptedValuesForEnforcer,
-        Enforcer.babyJubPrivateKey,
+      // The clawback authority decrypts identical plaintext via different ECDH key
+      const cbPlain = decryptAuthority(
+        ev!.args.encryptedValuesForClawbackAuthority,
+        ClawbackAuthority.babyJubPrivateKey,
         ephKp.pubKey,
         ev!.args.encryptionNonce,
       );
-      expect(enfPlain).to.deep.equal(arbPlain);
+      expect(cbPlain).to.deep.equal(arbPlain);
 
       // Receiver (Bob) decrypts their per-output ciphertext
       const bobShared = genEcdhSharedKey(Bob.babyJubPrivateKey, ephKp.pubKey);
@@ -1199,14 +1339,13 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       for (const n of transferOwnerNullifiers) {
         if (n !== 0n) expect(await zeto.ownerNullifierSpent(n)).to.be.true;
       }
-      for (const n of transferEnfNullifiers) {
-        if (n !== 0n)
-          expect(await zeto.enforcementNullifierSpent(n)).to.be.true;
+      for (const n of transferClawbackNullifiers) {
+        if (n !== 0n) expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
       }
       expect(
         await zeto.isSpent(
           transferOwnerNullifiers[0],
-          transferEnfNullifiers[0],
+          transferClawbackNullifiers[0],
         ),
       ).to.be.true;
     });
@@ -1215,7 +1354,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
   // ── withdraw ──
 
   describe("withdraw", function () {
-    it("partial withdrawal; arbiter+enforcer decrypt 14-element ciphertext; both nullifier types marked", async function () {
+    it("partial withdrawal; both authorities decrypt the withdraw event's ciphertext; both nullifier types marked", async function () {
       this.timeout(600000);
       const utxo40 = newUTXO(40, Alice);
       const utxo60 = newUTXO(60, Alice);
@@ -1223,6 +1362,8 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         await zeto.connect(deployer).mint([utxo40.hash, utxo60.hash], "0x")
       ).wait();
       await trackUtxos([smtAlice, smtBob], utxo40, utxo60);
+      // `mint` backs the notes with no ERC-20, so fund the payout here.
+      await (await erc20.connect(deployer).mint(zeto.target, 80)).wait();
 
       const changeUtxo = newUTXO(20, Alice); // withdraw 80, keep 20
       const ephKp = genKeypair();
@@ -1235,7 +1376,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
@@ -1248,11 +1389,11 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
             wp.changeCommitment,
             encodeWithdrawProof(
               wp.utxosRoot!,
-              wp.enfNullifiers,
+              wp.clawbackNullifiers,
               wp.encryptionNonce,
               wp.ecdhPublicKey,
               wp.encArb!,
-              wp.encEnf,
+              wp.encClawback,
               wp.encodedProof,
             ),
             "0x",
@@ -1260,12 +1401,28 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       ).wait();
       expect(result!.status).to.equal(1);
 
+      // The ciphertext event follows UTXOWithdraw, which follows the payout.
+      const names = result!.logs
+        .map((l: any) => zeto.interface.parseLog(l)?.name)
+        .filter(Boolean);
+      expect(names).to.deep.equal([
+        "UTXOWithdraw",
+        "UTXOWithdrawFreezeClawback",
+      ]);
+      const ev = findEvent(zeto, result!, "UTXOWithdrawFreezeClawback");
+      expect(ev!.args.inputs).to.deep.equal(wp.ownerNullifiers);
+      expect(ev!.args.output).to.equal(changeUtxo.hash);
+      expect(ev!.args.clawbackNullifiers).to.deep.equal(wp.clawbackNullifiers);
+      expect(ev!.args.arbiterKeyId).to.equal(ARBITER_KEY_ID);
+      expect(ev!.args.clawbackKeyId).to.equal(CLAWBACK_KEY_ID);
+      expect(ev!.args.submitter).to.equal(Alice.ethAddress);
+
       // Arbiter decrypts 14-element authority plaintext from withdraw
       const arbPlain = decryptAuthority(
-        wp.encArb!,
+        ev!.args.encryptedValuesForArbiter,
         Arbiter.babyJubPrivateKey,
         ephKp.pubKey,
-        BigInt(wp.encryptionNonce),
+        ev!.args.encryptionNonce,
       );
       expect(arbPlain[0]).to.equal(Alice.babyJubPublicKey[0]); // senderPubX
       expect(arbPlain[10]).to.equal(20n); // changeValue
@@ -1273,22 +1430,21 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       expect(arbPlain[12]).to.equal(0n); // virtual output value
       expect(arbPlain[13]).to.equal(0n); // virtual output salt
 
-      // Enforcer decrypts identical plaintext via different ECDH key
-      const enfPlain = decryptAuthority(
-        wp.encEnf,
-        Enforcer.babyJubPrivateKey,
+      // The clawback authority decrypts identical plaintext via different ECDH key
+      const cbPlain = decryptAuthority(
+        ev!.args.encryptedValuesForClawbackAuthority,
+        ClawbackAuthority.babyJubPrivateKey,
         ephKp.pubKey,
-        BigInt(wp.encryptionNonce),
+        ev!.args.encryptionNonce,
       );
-      expect(enfPlain).to.deep.equal(arbPlain);
+      expect(cbPlain).to.deep.equal(arbPlain);
 
       // Both nullifier types marked
       for (const n of wp.ownerNullifiers!) {
         if (n !== 0n) expect(await zeto.ownerNullifierSpent(n)).to.be.true;
       }
-      for (const n of wp.enfNullifiers) {
-        if (n !== 0n)
-          expect(await zeto.enforcementNullifierSpent(n)).to.be.true;
+      for (const n of wp.clawbackNullifiers) {
+        if (n !== 0n) expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
       }
 
       await trackUtxos([smtAlice, smtBob], changeUtxo);
@@ -1300,7 +1456,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
   describe("forced transfer (seizure lifecycle)", function () {
     let seizedUtxo1: UTXO;
     let seizedUtxo2: UTXO;
-    let seizedEnfNullifiers: BigInt[];
+    let seizedClawbackNullifiers: BigInt[];
     let seizedOwnerNullifiers: BigInt[];
 
     it("setup: mint UTXOs for Alice (who will be frozen)", async function () {
@@ -1327,7 +1483,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       expect(await zeto.getComplianceRoot()).to.equal(frozenRoot);
     });
 
-    it("seize: forcedTransfer redirects Alice's UTXOs to Bob; only enforcement nullifiers marked", async function () {
+    it("seize: forcedTransfer redirects Alice's UTXOs to Bob; only clawback nullifiers marked", async function () {
       this.timeout(600000);
       const seizureOutput = newUTXO(100, Bob);
       const ephKp = genKeypair();
@@ -1341,39 +1497,44 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAliceFrozen,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
-      seizedEnfNullifiers = fp.enfNullifiers;
+      seizedClawbackNullifiers = fp.clawbackNullifiers;
 
       const result = await (
         await zeto
           .connect(deployer)
           .forcedTransfer(
+            CLAWBACK_KEY_ID,
             fp.outputCommitments,
             encodeForcedTransferProof(
-              fp.enfNullifiers,
+              fp.clawbackNullifiers,
               fp.utxosRoot!,
               fp.enabledInputs!,
               fp.encryptionNonce,
               fp.ecdhPublicKey,
               fp.encRecv!,
               fp.encArb!,
-              fp.encEnf,
+              fp.encClawback,
               fp.encodedProof,
             ),
             "0x",
           )
       ).wait();
 
-      // Event uses enforcement nullifiers as inputs (not commitments — those are private witnesses)
-      const ev = findEvent(zeto, result!, "UTXOForcedTransferEnforced");
+      // Event uses clawback nullifiers as inputs (not commitments — those are private witnesses)
+      const ev = findEvent(zeto, result!, "UTXOForcedTransferFreezeClawback");
       expect(ev).to.not.be.undefined;
       expect(
-        ev!.args.enforcementNullifiers.map((n: any) => BigInt(n)),
-      ).to.deep.equal(seizedEnfNullifiers);
+        ev!.args.clawbackNullifiers.map((n: any) => BigInt(n)),
+      ).to.deep.equal(seizedClawbackNullifiers);
+      expect(ev!.args.arbiterKeyId).to.equal(ARBITER_KEY_ID);
+      expect(ev!.args.seizureClawbackKeyId).to.equal(CLAWBACK_KEY_ID);
+      expect(ev!.args.outputClawbackKeyId).to.equal(CLAWBACK_KEY_ID);
+      expect(ev!.args.outputs).to.deep.equal(fp.outputCommitments);
 
-      // Arbiter decrypts: senderPub = seized owner's key (Alice, not the enforcer)
+      // Arbiter decrypts: senderPub = seized owner's key (Alice, not the clawback authority)
       const arbPlain = decryptAuthority(
         ev!.args.encryptedValuesForArbiter,
         Arbiter.babyJubPrivateKey,
@@ -1383,23 +1544,25 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       expect(arbPlain[0]).to.equal(Alice.babyJubPublicKey[0]);
       expect(arbPlain[1]).to.equal(Alice.babyJubPublicKey[1]);
 
-      // Only enforcement nullifiers marked (not owner — enforcer can't compute them)
-      for (const n of seizedEnfNullifiers) {
-        if (n !== 0n)
-          expect(await zeto.enforcementNullifierSpent(n)).to.be.true;
+      // Only clawback nullifiers marked (not owner — the clawback authority can't compute them)
+      for (const n of seizedClawbackNullifiers) {
+        if (n !== 0n) expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
       }
       for (const n of seizedOwnerNullifiers) {
         expect(await zeto.ownerNullifierSpent(n)).to.be.false;
       }
-      // OR semantics: isSpent returns true even though only enforcement side is marked
+      // OR semantics: isSpent returns true even though only the clawback side is marked
       expect(
-        await zeto.isSpent(seizedOwnerNullifiers[0], seizedEnfNullifiers[0]),
+        await zeto.isSpent(
+          seizedOwnerNullifiers[0],
+          seizedClawbackNullifiers[0],
+        ),
       ).to.be.true;
 
       await trackUtxos([smtAlice, smtBob], seizureOutput);
     });
 
-    it("Alice cannot spend seized UTXOs — enforcement nullifiers already spent", async function () {
+    it("Alice cannot spend seized UTXOs — clawback nullifiers already spent", async function () {
       this.timeout(600000);
 
       // Restore ACTIVE compliance root so Alice can attempt a transfer
@@ -1421,34 +1584,40 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
-      // Contract rejects: enforcement nullifiers already marked by forcedTransfer
+      // Contract rejects: clawback nullifiers already marked by forcedTransfer
       await expect(
         zeto.connect(Alice.signer).transfer(
           tp.nullifiers!.filter((n) => n !== 0n),
           tp.outputCommitments.filter((c) => c !== 0n),
           encodeTransferProof(
             tp.utxosRoot!,
-            tp.enfNullifiers,
+            tp.clawbackNullifiers,
             tp.encryptionNonce,
             tp.ecdhPublicKey,
             tp.encRecv!,
             tp.encArb!,
-            tp.encEnf,
+            tp.encClawback,
             tp.encodedProof,
           ),
           "0x",
         ),
-      ).to.be.revertedWithCustomError(zeto, "EnforcementNullifierAlreadySpent");
+      )
+        .to.be.revertedWithCustomError(zeto, "ClawbackNullifierAlreadySpent")
+        .withArgs(seizedClawbackNullifiers[0]);
     });
 
     it("non-owner cannot call forcedTransfer", async function () {
       await expect(
-        zeto.connect(Alice.signer).forcedTransfer([1n], "0x", "0x"),
-      ).to.be.revertedWithCustomError(zeto, "OwnableUnauthorizedAccount");
+        zeto
+          .connect(Alice.signer)
+          .forcedTransfer(CLAWBACK_KEY_ID, [1n], "0x", "0x"),
+      )
+        .to.be.revertedWithCustomError(zeto, "OwnableUnauthorizedAccount")
+        .withArgs(Alice.ethAddress);
     });
   });
 
@@ -1458,8 +1627,105 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     it("fresh nullifiers report not spent via all three read APIs", async function () {
       const n = 999999999n;
       expect(await zeto.ownerNullifierSpent(n)).to.be.false;
-      expect(await zeto.enforcementNullifierSpent(n)).to.be.false;
+      expect(await zeto.clawbackNullifierSpent(n)).to.be.false;
       expect(await zeto.isSpent(n, n)).to.be.false;
+    });
+
+    it("a note the owner has spent can no longer be seized", async function () {
+      this.timeout(600000);
+      const activeRoot = (
+        await complianceProof(smtCompAllActive, Alice.babyJubPublicKey)
+      ).root;
+      await (
+        await zeto.connect(deployer).setComplianceRoot(activeRoot, "0x")
+      ).wait();
+      const u1 = newUTXO(10, Alice);
+      const u2 = newUTXO(90, Alice);
+      await mintAndTrack([u1, u2]);
+
+      const out1 = newUTXO(10, Bob);
+      const out2 = newUTXO(90, Bob);
+      const tp = await proveTransfer(
+        Alice,
+        [u1, u2],
+        [out1, out2],
+        [Bob, Bob],
+        smtAlice,
+        smtKyc,
+        smtCompAllActive,
+        Arbiter,
+        ClawbackAuthority,
+        genKeypair(),
+      );
+      await (
+        await zeto
+          .connect(Alice.signer)
+          .transfer(
+            tp.nullifiers!,
+            tp.outputCommitments,
+            encodeTransferProof(
+              tp.utxosRoot!,
+              tp.clawbackNullifiers,
+              tp.encryptionNonce,
+              tp.ecdhPublicKey,
+              tp.encRecv!,
+              tp.encArb!,
+              tp.encClawback,
+              tp.encodedProof,
+            ),
+            "0x",
+          )
+      ).wait();
+      await trackUtxos([smtAlice, smtBob], out1, out2);
+
+      // The clawback authority now seizes the same notes. Its ECDH with the
+      // owner's key derives the clawback nullifiers the owner already spent.
+      const frozenRoot = (
+        await complianceProof(smtCompAliceFrozen, Alice.babyJubPublicKey)
+      ).root;
+      await (
+        await zeto.connect(deployer).setComplianceRoot(frozenRoot, "0x")
+      ).wait();
+      const fp = await proveForcedTransfer(
+        Alice,
+        [u1, u2],
+        [newUTXO(100, Charlie), ZERO_UTXO],
+        [Charlie, Charlie],
+        smtAlice,
+        smtKyc,
+        smtCompAliceFrozen,
+        Arbiter,
+        ClawbackAuthority,
+        genKeypair(),
+      );
+      expect(fp.clawbackNullifiers).to.deep.equal(tp.clawbackNullifiers);
+
+      await expect(
+        zeto
+          .connect(deployer)
+          .forcedTransfer(
+            CLAWBACK_KEY_ID,
+            fp.outputCommitments,
+            encodeForcedTransferProof(
+              fp.clawbackNullifiers,
+              fp.utxosRoot!,
+              fp.enabledInputs!,
+              fp.encryptionNonce,
+              fp.ecdhPublicKey,
+              fp.encRecv!,
+              fp.encArb!,
+              fp.encClawback,
+              fp.encodedProof,
+            ),
+            "0x",
+          ),
+      )
+        .to.be.revertedWithCustomError(zeto, "ClawbackNullifierAlreadySpent")
+        .withArgs(tp.clawbackNullifiers[0]);
+
+      await (
+        await zeto.connect(deployer).setComplianceRoot(activeRoot, "0x")
+      ).wait();
     });
   });
 
@@ -1489,7 +1755,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     smts: Merkletree[],
     utxos: UTXO[],
   ) {
-    // The enforced circuits are 2-in / 2-out, so mint takes exactly two
+    // The circuits are 2-in / 2-out, so mint takes exactly two
     // commitments. Asserting rather than slicing means a third one is a test
     // error instead of a note that quietly never exists.
     expect(utxos.length).to.be.at.most(2);
@@ -1500,7 +1766,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
   }
 
   /**
-   * A fully configured AENKNR-E token backed by `erc20Address`, with an empty
+   * A fully configured token backed by `erc20Address`, with an empty
    * commitments tree and a matching local mirror.
    *
    * {ZetoFungible.setERC20} is one-shot -- a second call reverts
@@ -1511,7 +1777,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
    */
   async function deployTokenBackedBy(erc20Address: string, mirror: string) {
     const { deployer: owner, zeto: token } = await deployFungible(
-      "Zeto_AnonEncNullifierKycNonRepudiationEnforced",
+      TOKEN,
       erc20Address,
     );
     for (const user of [Alice, Bob, Charlie]) {
@@ -1520,7 +1786,9 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       ).wait();
     }
     await (
-      await token.connect(owner).setEnforcer(Enforcer.babyJubPublicKey)
+      await token
+        .connect(owner)
+        .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
     ).wait();
     await (
       await token.connect(owner).setArbiter(Arbiter.babyJubPublicKey)
@@ -1558,7 +1826,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           smtKyc,
           smtCompAllActive,
           Arbiter,
-          Enforcer,
+          ClawbackAuthority,
           genKeypair(),
         ),
       );
@@ -1580,7 +1848,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           smtKyc,
           smtCompAllActive,
           Arbiter,
-          Enforcer,
+          ClawbackAuthority,
           genKeypair(),
         ),
       );
@@ -1595,7 +1863,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           smtKyc,
           smtCompAllActive,
           Arbiter,
-          Enforcer,
+          ClawbackAuthority,
           genKeypair(),
         ),
       );
@@ -1621,7 +1889,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           smtKyc,
           smtCompAliceFrozen,
           Arbiter,
-          Enforcer,
+          ClawbackAuthority,
           genKeypair(),
         ),
       );
@@ -1643,7 +1911,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           smtKyc,
           smtCompBobFrozen,
           Arbiter,
-          Enforcer,
+          ClawbackAuthority,
           genKeypair(),
         ),
       );
@@ -1665,7 +1933,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           smtKyc,
           smtCompAliceFrozen,
           Arbiter,
-          Enforcer,
+          ClawbackAuthority,
           genKeypair(),
         ),
       );
@@ -1680,7 +1948,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           smtKyc,
           smtCompBobFrozen,
           Arbiter,
-          Enforcer,
+          ClawbackAuthority,
           genKeypair(),
         ),
       );
@@ -1703,7 +1971,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
@@ -1725,7 +1993,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
               dp.ecdhPublicKey,
               dp.encRecv!,
               dp.encArb!,
-              dp.encEnf,
+              dp.encClawback,
               dp.encodedProof,
             ),
             "0x",
@@ -1753,7 +2021,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           smtKyc,
           smtCompAliceFrozen,
           Arbiter,
-          Enforcer,
+          ClawbackAuthority,
           genKeypair(),
         ),
       );
@@ -1786,7 +2054,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAliceFrozen,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
@@ -1794,29 +2062,29 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         await zeto
           .connect(deployer)
           .forcedTransfer(
+            CLAWBACK_KEY_ID,
             fp.outputCommitments,
             encodeForcedTransferProof(
-              fp.enfNullifiers,
+              fp.clawbackNullifiers,
               fp.utxosRoot!,
               fp.enabledInputs!,
               fp.encryptionNonce,
               fp.ecdhPublicKey,
               fp.encRecv!,
               fp.encArb!,
-              fp.encEnf,
+              fp.encClawback,
               fp.encodedProof,
             ),
             "0x",
           )
       ).wait();
 
-      const ev = findEvent(zeto, result!, "UTXOForcedTransferEnforced");
+      const ev = findEvent(zeto, result!, "UTXOForcedTransferFreezeClawback");
       expect(ev).to.not.be.undefined;
 
-      // Enforcement nullifiers marked spent
-      for (const n of fp.enfNullifiers) {
-        if (n !== 0n)
-          expect(await zeto.enforcementNullifierSpent(n)).to.be.true;
+      // Clawback nullifiers marked spent
+      for (const n of fp.clawbackNullifiers) {
+        if (n !== 0n) expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
       }
 
       await trackUtxos([smtAlice, smtBob], seizureOut, changeOut);
@@ -1849,9 +2117,9 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
 
       // Build proof manually to inject [0,0] as the zero-slot owner key
       const inputCommitments = [u1, u2].map((u) => u.hash);
-      const enfNullifiers = inputCommitments.map((c) =>
-        computeEnforcementNullifier(
-          Enforcer.babyJubPrivateKey,
+      const clawbackNullifiers = inputCommitments.map((c) =>
+        computeClawbackNullifier(
+          ClawbackAuthority.babyJubPrivateKey,
           Alice.babyJubPublicKey,
           c,
         ),
@@ -1877,19 +2145,19 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       const { encodedProof, publicSignals } = await generateProof(
         "forced_transfer_nullifier_kyc_enforced",
         {
-          enforcementNullifiers: enfNullifiers,
+          enforcementNullifiers: clawbackNullifiers,
           outputCommitments: [seizureOutput.hash, 0n],
           utxosRoot: utxoProofs[0].root,
           identitiesRoot: kycProofs[0].root,
           complianceRoot: compProofs[0].root,
           enabledInputs,
-          enforcerPublicKey: Enforcer.babyJubPublicKey,
+          enforcerPublicKey: ClawbackAuthority.babyJubPublicKey,
           arbiterPublicKey: Arbiter.babyJubPublicKey,
           inputCommitments,
           inputValues: [u1, u2].map((u) => BigInt(u.value || 0)),
           inputSalts: [u1, u2].map((u) => u.salt || 0n),
           seizedOwnerPublicKey: Alice.babyJubPublicKey,
-          enforcerPrivateKey: Enforcer.formattedPrivateKey,
+          enforcerPrivateKey: ClawbackAuthority.formattedPrivateKey,
           utxosMerkleProof: utxoProofs.map((p) => p.siblings),
           identitiesMerkleProof: kycProofs.map((p) => p.siblings),
           complianceMerkleProof: compProofs.map((p) => p.siblings),
@@ -1906,34 +2174,34 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       const ecdhPublicKey = publicSignals.slice(0, 2);
       const encRecv = publicSignals.slice(2, 10);
       const encArb = publicSignals.slice(10, 26);
-      const encEnf = publicSignals.slice(26, 42);
+      const encClawback = publicSignals.slice(26, 42);
 
       const result = await (
         await zeto
           .connect(deployer)
           .forcedTransfer(
+            CLAWBACK_KEY_ID,
             [seizureOutput.hash, 0n],
             encodeForcedTransferProof(
-              enfNullifiers,
+              clawbackNullifiers,
               utxoProofs[0].root,
               enabledInputs,
               encryptionNonce,
               ecdhPublicKey,
               encRecv,
               encArb,
-              encEnf,
+              encClawback,
               encodedProof,
             ),
             "0x",
           )
       ).wait();
 
-      const ev = findEvent(zeto, result!, "UTXOForcedTransferEnforced");
+      const ev = findEvent(zeto, result!, "UTXOForcedTransferFreezeClawback");
       expect(ev).to.not.be.undefined;
 
-      for (const n of enfNullifiers) {
-        if (n !== 0n)
-          expect(await zeto.enforcementNullifierSpent(n)).to.be.true;
+      for (const n of clawbackNullifiers) {
+        if (n !== 0n) expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
       }
 
       await trackUtxos([smtAlice, smtBob], seizureOutput);
@@ -1986,7 +2254,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           smtKyc,
           smtCompBothFrozen,
           Arbiter,
-          Enforcer,
+          ClawbackAuthority,
           genKeypair(),
         ),
       );
@@ -2013,7 +2281,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
@@ -2032,12 +2300,12 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           tp.outputCommitments.filter((c) => c !== 0n),
           encodeTransferProof(
             tp.utxosRoot!,
-            tp.enfNullifiers,
+            tp.clawbackNullifiers,
             tp.encryptionNonce,
             tp.ecdhPublicKey,
             tp.encRecv!,
             tp.encArb!,
-            tp.encEnf,
+            tp.encClawback,
             tp.encodedProof,
           ),
           "0x",
@@ -2053,7 +2321,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       ).wait();
     });
 
-    // The UTXO Merkle root the facet validates is the one the codec decodes and
+    // The UTXO Merkle root the token validates is the one the codec decodes and
     // copies into pi, so a root the tree has never held is refused before the
     // verifier is reached, on both proof paths. UTXORootNotFound is declared by
     // NullifierStorage, which is where validateRoot ends up, so the assertion
@@ -2084,7 +2352,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
@@ -2094,12 +2362,12 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           tp.outputCommitments.filter((c) => c !== 0n),
           encodeTransferProof(
             UNKNOWN_ROOT,
-            tp.enfNullifiers,
+            tp.clawbackNullifiers,
             tp.encryptionNonce,
             tp.ecdhPublicKey,
             tp.encRecv!,
             tp.encArb!,
-            tp.encEnf,
+            tp.encClawback,
             tp.encodedProof,
           ),
           "0x",
@@ -2125,7 +2393,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
@@ -2138,11 +2406,11 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
             wp.changeCommitment,
             encodeWithdrawProof(
               UNKNOWN_ROOT,
-              wp.enfNullifiers,
+              wp.clawbackNullifiers,
               wp.encryptionNonce,
               wp.ecdhPublicKey,
               wp.encArb!,
-              wp.encEnf,
+              wp.encClawback,
               wp.encodedProof,
             ),
             "0x",
@@ -2171,7 +2439,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
@@ -2181,12 +2449,12 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           tp.outputCommitments.filter((c) => c !== 0n),
           encodeTransferProof(
             tp.utxosRoot!,
-            tp.enfNullifiers,
+            tp.clawbackNullifiers,
             tp.encryptionNonce,
             tp.ecdhPublicKey,
             tp.encRecv!,
             tp.encArb!,
-            tp.encEnf,
+            tp.encClawback,
             tp.encodedProof,
           ),
           "0x",
@@ -2196,7 +2464,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
 
       // A zero-input slot is a disabled slot, so its nullifiers stay unspent
       expect(await zeto.ownerNullifierSpent(tp.nullifiers![1])).to.be.false;
-      expect(await zeto.enforcementNullifierSpent(tp.enfNullifiers[1])).to.be
+      expect(await zeto.clawbackNullifierSpent(tp.clawbackNullifiers[1])).to.be
         .false;
 
       await trackUtxos(
@@ -2208,10 +2476,10 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     });
   });
 
-  // ── enforcement-nullifier duplicate rejection ──
+  // ── clawback-nullifier duplicate rejection ──
 
-  describe("enforcement-nullifier duplicate rejection", function () {
-    // The facet checks the enforcement nullifiers before the verifier runs, so
+  describe("clawback-nullifier duplicate rejection", function () {
+    // The token records the clawback nullifiers before the verifier runs, so
     // the contract's own verdict on a repeated tag is observable independently
     // of the circuit. The owner-nullifier and output-commitment domains have
     // always rejected an in-batch duplicate (lib/storage/nullifier.sol); these
@@ -2219,7 +2487,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     // marks a disabled slot -- stays exempt.
     //
     // The proof blobs here are synthetic: every field the contract reads before
-    // the enforcement-nullifier check is valid, and the Groth16 proof is not.
+    // the clawback-nullifier check is valid, and the Groth16 proof is not.
     // A submission that gets past the check therefore reverts InvalidProof,
     // which is exactly the signal that the tag check did not fire.
     const DUMMY_PROOF = {
@@ -2296,7 +2564,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           .connect(Alice.signer)
           .transfer(nullifiers, outputs, await transferBlob([TAG, TAG]), "0x"),
       )
-        .to.be.revertedWithCustomError(zeto, "EnforcementNullifierDuplicate")
+        .to.be.revertedWithCustomError(zeto, "ClawbackNullifierAlreadySpent")
         .withArgs(TAG);
     });
 
@@ -2313,7 +2581,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
             "0x",
           ),
       )
-        .to.be.revertedWithCustomError(zeto, "EnforcementNullifierDuplicate")
+        .to.be.revertedWithCustomError(zeto, "ClawbackNullifierAlreadySpent")
         .withArgs(TAG);
     });
 
@@ -2322,9 +2590,14 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       await expect(
         zeto
           .connect(deployer)
-          .forcedTransfer(outputs, await forcedBlob([TAG, TAG]), "0x"),
+          .forcedTransfer(
+            CLAWBACK_KEY_ID,
+            outputs,
+            await forcedBlob([TAG, TAG]),
+            "0x",
+          ),
       )
-        .to.be.revertedWithCustomError(zeto, "EnforcementNullifierDuplicate")
+        .to.be.revertedWithCustomError(zeto, "ClawbackNullifierAlreadySpent")
         .withArgs(TAG);
     });
 
@@ -2361,34 +2634,32 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
             "0x",
           ),
       ).to.be.revertedWithCustomError(zeto, "InvalidProof");
+
+      // The failed proof rolled back the records made before verification.
+      expect(await zeto.clawbackNullifierSpent(TAG)).to.be.false;
+      expect(await zeto.clawbackNullifierSpent(OTHER_TAG)).to.be.false;
     });
   });
 
   // ── forced transfer access control ──
 
   describe("forced transfer access control", function () {
-    it("forcedTransfer reverts when enforcer key is wrong in proof", async function () {
+    it("the forced-transfer circuit rejects a clawback private key that does not match the public key", async function () {
       this.timeout(600000);
       const u1 = newUTXO(50, Alice);
       const u2 = newUTXO(50, Alice);
       await mintAndTrack([u1, u2]);
 
-      // Ensure on-chain compliance root is Alice-frozen
-      const frozenRoot = (
-        await complianceProof(smtCompAliceFrozen, Alice.babyJubPublicKey)
-      ).root;
-      await (
-        await zeto.connect(deployer).setComplianceRoot(frozenRoot, "0x")
-      ).wait();
-
-      // FakeEnforcer: different private key → BabyPbk(fakePriv) != enforcerPublicKey → constraint fails
-      const FakeEnforcer = await newUser((await ethers.getSigners())[9]);
+      // FakeClawbackAuthority: different private key → BabyPbk(fakePriv) != enforcerPublicKey → constraint fails
+      const FakeClawbackAuthority = await newUser(
+        (await ethers.getSigners())[9],
+      );
 
       await expectCircuitReject(async () => {
         const inputCommitments = [u1, u2].map((u) => u.hash);
-        const enfNullifiers = inputCommitments.map((c) =>
-          computeEnforcementNullifier(
-            FakeEnforcer.babyJubPrivateKey,
+        const clawbackNullifiers = inputCommitments.map((c) =>
+          computeClawbackNullifier(
+            FakeClawbackAuthority.babyJubPrivateKey,
             Alice.babyJubPublicKey,
             c,
           ),
@@ -2412,19 +2683,19 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         );
 
         await generateProof("forced_transfer_nullifier_kyc_enforced", {
-          enforcementNullifiers: enfNullifiers,
+          enforcementNullifiers: clawbackNullifiers,
           outputCommitments: [out1.hash, ZERO_UTXO.hash],
           utxosRoot: utxoProofs[0].root,
           identitiesRoot: kycProofs[0].root,
           complianceRoot: compProofs[0].root,
           enabledInputs,
-          enforcerPublicKey: Enforcer.babyJubPublicKey, // real on-chain enforcer key
+          enforcerPublicKey: ClawbackAuthority.babyJubPublicKey, // real on-chain clawback authority key
           arbiterPublicKey: Arbiter.babyJubPublicKey,
           inputCommitments,
           inputValues: [u1, u2].map((u) => BigInt(u.value || 0)),
           inputSalts: [u1, u2].map((u) => u.salt || 0n),
           seizedOwnerPublicKey: Alice.babyJubPublicKey,
-          enforcerPrivateKey: FakeEnforcer.formattedPrivateKey, // WRONG key
+          enforcerPrivateKey: FakeClawbackAuthority.formattedPrivateKey, // WRONG key
           utxosMerkleProof: utxoProofs.map((p) => p.siblings),
           identitiesMerkleProof: kycProofs.map((p) => p.siblings),
           complianceMerkleProof: compProofs.map((p) => p.siblings),
@@ -2440,8 +2711,70 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           }),
         });
       });
+    });
 
-      // Restore active root
+    it("forcedTransfer rejects a proof made under a key other than the registered clawback authority", async function () {
+      this.timeout(600000);
+      const u1 = newUTXO(50, Alice);
+      const u2 = newUTXO(50, Alice);
+      await mintAndTrack([u1, u2]);
+      const frozenRoot = (
+        await complianceProof(smtCompAliceFrozen, Alice.babyJubPublicKey)
+      ).root;
+      await (
+        await zeto.connect(deployer).setComplianceRoot(frozenRoot, "0x")
+      ).wait();
+
+      // Each proof is valid for the key it is made under. The token injects
+      // the registered key, so only a proof under that key verifies.
+      const seize = async (authority: User) => {
+        const output = newUTXO(100, Charlie);
+        const fp = await proveForcedTransfer(
+          Alice,
+          [u1, u2],
+          [output, ZERO_UTXO],
+          [Charlie, Charlie],
+          smtAlice,
+          smtKyc,
+          smtCompAliceFrozen,
+          Arbiter,
+          authority,
+          genKeypair(),
+        );
+        const submit = () =>
+          zeto
+            .connect(deployer)
+            .forcedTransfer(
+              CLAWBACK_KEY_ID,
+              fp.outputCommitments,
+              encodeForcedTransferProof(
+                fp.clawbackNullifiers,
+                fp.utxosRoot!,
+                fp.enabledInputs!,
+                fp.encryptionNonce,
+                fp.ecdhPublicKey,
+                fp.encRecv!,
+                fp.encArb!,
+                fp.encClawback,
+                fp.encodedProof,
+              ),
+              "0x",
+            );
+        return { output, submit };
+      };
+
+      const attacker = await newUser((await ethers.getSigners())[9]);
+      const forged = await seize(attacker);
+      await expect(forged.submit()).to.be.revertedWithCustomError(
+        zeto,
+        "InvalidProof",
+      );
+
+      // Positive control: the same seizure under the registered key succeeds.
+      const honest = await seize(ClawbackAuthority);
+      await (await honest.submit()).wait();
+      await trackUtxos([smtAlice, smtBob], honest.output);
+
       const activeRoot = (
         await complianceProof(smtCompAllActive, Alice.babyJubPublicKey)
       ).root;
@@ -2449,16 +2782,27 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         await zeto.connect(deployer).setComplianceRoot(activeRoot, "0x")
       ).wait();
     });
+
+    it("forcedTransfer rejects a key ID no clawback authority key is registered under", async function () {
+      for (const keyId of [0n, CLAWBACK_KEY_ID + 1n]) {
+        await expect(
+          zeto.connect(deployer).forcedTransfer(keyId, [1n], "0x", "0x"),
+        )
+          .to.be.revertedWithCustomError(zeto, "UnknownAuthorityKey")
+          .withArgs(keyId);
+      }
+    });
   });
 
-  // ── codec proof-field arity ──
+  // ── proof-field arity ──
 
-  describe("codec proof-field arity", function () {
-    // Every AENKNR-E circuit has a fixed public-signal layout. The codec fills a
-    // fixed-size `pi` sequentially from caller-controlled dynamic lengths, so a
-    // length-preserving shift between two adjacent dynamic fields yields a public
-    // input vector bit-identical to a genuine proof's while the facet records
-    // different values. These tests pin the exact per-circuit arities.
+  describe("proof-field arity", function () {
+    // Every circuit has a fixed public-signal layout, and the codec fills a
+    // fixed-size `pi` sequentially from caller-controlled dynamic lengths. A
+    // length-preserving shift between two adjacent dynamic fields would yield
+    // a public input vector bit-identical to a genuine proof's while the token
+    // records different values. The codec's own tests pin each field's arity;
+    // these pin that the token reaches those checks on every path.
 
     const DUMMY_PROOF = {
       pA: [1n, 2n],
@@ -2468,289 +2812,105 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       ],
       pC: [7n, 8n],
     };
-
-    /** n words of filler, distinct from each other so a shift is observable. */
-    const words = (n: number, base = 1000n) =>
+    const words = (n: number, base: bigint) =>
       Array.from({ length: n }, (_, i) => base + BigInt(i));
+    const ENC_RECEIVER = 8;
+    const ENC_AUTHORITY = 16;
 
-    /** abi.encode(head...) ++ 192 raw bytes of ProofContext, as the facet builds it. */
-    function packArgs(types: string[], values: any[]): string {
-      const head = new AbiCoder().encode(types, values);
-      const ctx = words(6, 7000n)
-        .map((v) => v.toString(16).padStart(64, "0"))
-        .join("");
-      return head + ctx;
-    }
-
-    let codec: any;
-
-    before(async function () {
-      codec = await (await ethers.getContractFactory("AENKNRECodec")).deploy();
-      await codec.waitForDeployment();
-    });
-
-    // Canonical arities, cross-checked against each circuit's `main { public [...] }`
-    // and against nPublic in the generated verification keys (58/52/50/56).
-    const ENC_RECEIVER = 8; // 2 outputs x 4 fields
-    const ENC_AUTHORITY = 16; // 14-field authority plaintext, Poseidon-padded
-    const ARITY_2 = 2; // nullifiers, enforcement nullifiers, outputs, enabled
-
-    function transferProof(o: any = {}) {
-      return encodeTransferProof(
-        1,
-        o.enfN ?? words(ARITY_2, 2000n),
+    const transferBlob = async () =>
+      encodeTransferProof(
+        await zeto.getRoot(),
+        [0n, 0n],
         1,
         [1, 2],
-        o.encR ?? words(ENC_RECEIVER, 3000n),
-        o.encA ?? words(ENC_AUTHORITY, 4000n),
-        o.encE ?? words(ENC_AUTHORITY, 5000n),
+        words(ENC_RECEIVER, 3000n),
+        words(ENC_AUTHORITY, 4000n),
+        words(ENC_AUTHORITY, 5000n),
         DUMMY_PROOF,
       );
-    }
-    const transferArgs = (o: any = {}) =>
-      packArgs(
-        ["uint256[]", "uint256[]"],
-        [
-          o.nullifiers ?? words(ARITY_2, 100n),
-          o.outputs ?? words(ARITY_2, 200n),
-        ],
-      );
 
-    function depositProof(o: any = {}) {
-      return encodeDepositProof(
-        1,
-        [1, 2],
-        o.encR ?? words(ENC_RECEIVER, 3000n),
-        o.encA ?? words(ENC_AUTHORITY, 4000n),
-        o.encE ?? words(ENC_AUTHORITY, 5000n),
-        DUMMY_PROOF,
-      );
-    }
-    const depositArgs = (o: any = {}) =>
-      packArgs(
-        ["uint256", "uint256[]"],
-        [100, o.outputs ?? words(ARITY_2, 200n)],
-      );
-
-    function withdrawProof(o: any = {}) {
-      return encodeWithdrawProof(
-        1,
-        o.enfN ?? words(ARITY_2, 2000n),
-        1,
-        [1, 2],
-        o.encA ?? words(ENC_AUTHORITY, 4000n),
-        o.encE ?? words(ENC_AUTHORITY, 5000n),
-        DUMMY_PROOF,
-      );
-    }
-    const withdrawArgs = (o: any = {}) =>
-      packArgs(
-        ["uint256", "uint256[]", "uint256", "uint256"],
-        [
-          100,
-          o.nullifiers ?? words(ARITY_2, 100n),
-          200,
-          o.recipient ?? 0x1234n, // proof-bound withdrawal recipient
-        ],
-      );
-
-    function forcedProof(o: any = {}) {
-      return encodeForcedTransferProof(
-        o.enfN ?? words(ARITY_2, 2000n),
-        1,
-        (o.enabled ?? [1, 1]) as number[],
-        1,
-        [1, 2],
-        o.encR ?? words(ENC_RECEIVER, 3000n),
-        o.encA ?? words(ENC_AUTHORITY, 4000n),
-        o.encE ?? words(ENC_AUTHORITY, 5000n),
-        DUMMY_PROOF,
-      );
-    }
-    const forcedArgs = (o: any = {}) =>
-      packArgs(["uint256[]"], [o.outputs ?? words(ARITY_2, 200n)]);
-
-    it("accepts the exact canonical arity for all four builders", async function () {
-      // Positive control: these lengths are the ones the circuits declare, so a
-      // regression that tightened the wrong field would fail here.
-      const pi = [
-        (await codec.buildTransfer(transferProof(), transferArgs()))[0],
-        (await codec.buildDeposit(depositProof(), depositArgs()))[0],
-        (await codec.buildWithdraw(withdrawProof(), withdrawArgs()))[0],
-        (await codec.buildForcedTransfer(forcedProof(), forcedArgs()))[0],
-      ];
-      expect(pi.map((p: any) => p.length)).to.deep.equal([58, 52, 51, 56]);
-    });
-
-    // Each row: builder name, proof/args factories, and the field it perturbs.
-    const cases: Array<[string, (o: any) => Promise<any>, string, number]> = [
-      [
-        "buildTransfer",
-        (o) => codec.buildTransfer(transferProof(o), transferArgs(o)),
-        "encR",
-        ENC_RECEIVER,
-      ],
-      [
-        "buildTransfer",
-        (o) => codec.buildTransfer(transferProof(o), transferArgs(o)),
-        "encA",
-        ENC_AUTHORITY,
-      ],
-      [
-        "buildTransfer",
-        (o) => codec.buildTransfer(transferProof(o), transferArgs(o)),
-        "encE",
-        ENC_AUTHORITY,
-      ],
-      [
-        "buildTransfer",
-        (o) => codec.buildTransfer(transferProof(o), transferArgs(o)),
-        "enfN",
-        ARITY_2,
-      ],
-      [
-        "buildTransfer",
-        (o) => codec.buildTransfer(transferProof(o), transferArgs(o)),
-        "nullifiers",
-        ARITY_2,
-      ],
-      [
-        "buildTransfer",
-        (o) => codec.buildTransfer(transferProof(o), transferArgs(o)),
-        "outputs",
-        ARITY_2,
-      ],
-      [
-        "buildDeposit",
-        (o) => codec.buildDeposit(depositProof(o), depositArgs(o)),
-        "encR",
-        ENC_RECEIVER,
-      ],
-      [
-        "buildDeposit",
-        (o) => codec.buildDeposit(depositProof(o), depositArgs(o)),
-        "encA",
-        ENC_AUTHORITY,
-      ],
-      [
-        "buildDeposit",
-        (o) => codec.buildDeposit(depositProof(o), depositArgs(o)),
-        "encE",
-        ENC_AUTHORITY,
-      ],
-      [
-        "buildDeposit",
-        (o) => codec.buildDeposit(depositProof(o), depositArgs(o)),
-        "outputs",
-        ARITY_2,
-      ],
-      [
-        "buildWithdraw",
-        (o) => codec.buildWithdraw(withdrawProof(o), withdrawArgs(o)),
-        "encA",
-        ENC_AUTHORITY,
-      ],
-      [
-        "buildWithdraw",
-        (o) => codec.buildWithdraw(withdrawProof(o), withdrawArgs(o)),
-        "encE",
-        ENC_AUTHORITY,
-      ],
-      [
-        "buildWithdraw",
-        (o) => codec.buildWithdraw(withdrawProof(o), withdrawArgs(o)),
-        "enfN",
-        ARITY_2,
-      ],
-      [
-        "buildWithdraw",
-        (o) => codec.buildWithdraw(withdrawProof(o), withdrawArgs(o)),
-        "nullifiers",
-        ARITY_2,
-      ],
-      [
-        "buildForcedTransfer",
-        (o) => codec.buildForcedTransfer(forcedProof(o), forcedArgs(o)),
-        "encR",
-        ENC_RECEIVER,
-      ],
-      [
-        "buildForcedTransfer",
-        (o) => codec.buildForcedTransfer(forcedProof(o), forcedArgs(o)),
-        "encA",
-        ENC_AUTHORITY,
-      ],
-      [
-        "buildForcedTransfer",
-        (o) => codec.buildForcedTransfer(forcedProof(o), forcedArgs(o)),
-        "encE",
-        ENC_AUTHORITY,
-      ],
-      [
-        "buildForcedTransfer",
-        (o) => codec.buildForcedTransfer(forcedProof(o), forcedArgs(o)),
-        "enfN",
-        ARITY_2,
-      ],
-      [
-        "buildForcedTransfer",
-        (o) => codec.buildForcedTransfer(forcedProof(o), forcedArgs(o)),
-        "outputs",
-        ARITY_2,
-      ],
-      [
-        "buildForcedTransfer",
-        (o) => codec.buildForcedTransfer(forcedProof(o), forcedArgs(o)),
-        "enabled",
-        ARITY_2,
-      ],
-    ];
-
-    for (const [name, call, field, len] of cases) {
-      it(`${name} rejects a short ${field} (${len - 1} of ${len})`, async function () {
-        await expect(call({ [field]: words(len - 1, 9000n) }))
-          .to.be.revertedWithCustomError(codec, "InvalidProofFieldArity")
-          .withArgs(len, len - 1);
-      });
-      it(`${name} rejects a long ${field} (${len + 1} of ${len})`, async function () {
-        await expect(call({ [field]: words(len + 1, 9000n) }))
-          .to.be.revertedWithCustomError(codec, "InvalidProofFieldArity")
-          .withArgs(len, len + 1);
-      });
-    }
-
-    it("buildTransfer rejects the length-preserving encE/enfN shift", async function () {
-      // The exploit shape: two extra words appended to encE displace the owner
-      // nullifier slots, and an empty enfN lets the calldata nullifiers land in
-      // the enforcement slots. Total pi length is unchanged at 58.
+    it("transfer rejects more than two inputs", async function () {
+      // A third input pads the call to the batch size, which this token has
+      // no circuit for.
       await expect(
-        codec.buildTransfer(
-          transferProof({ encE: words(ENC_AUTHORITY + 2, 5000n), enfN: [] }),
-          transferArgs(),
-        ),
-      ).to.be.revertedWithCustomError(codec, "InvalidProofFieldArity");
-    });
-
-    it("buildDeposit rejects a third output commitment", async function () {
-      // The facet binds every output, so a third output would run `pi` past its
-      // 52 slots. The codec refuses the arity instead of panicking.
-      await expect(
-        codec.buildDeposit(
-          depositProof(),
-          depositArgs({ outputs: words(3, 200n) }),
-        ),
+        zeto
+          .connect(Alice.signer)
+          .transfer([0xa1, 0xa2, 0xa3], [0xb1], await transferBlob(), "0x"),
       )
-        .to.be.revertedWithCustomError(codec, "InvalidProofFieldArity")
+        .to.be.revertedWithCustomError(zeto, "InvalidProofFieldArity")
+        .withArgs(2, 10);
+    });
+
+    it("withdraw rejects more than two inputs", async function () {
+      await expect(
+        zeto
+          .connect(Alice.signer)
+          .withdraw(
+            1,
+            [0xa1, 0xa2, 0xa3],
+            0xb1,
+            encodeWithdrawProof(
+              await zeto.getRoot(),
+              [0n, 0n],
+              1,
+              [1, 2],
+              words(ENC_AUTHORITY, 4000n),
+              words(ENC_AUTHORITY, 5000n),
+              DUMMY_PROOF,
+            ),
+            "0x",
+          ),
+      )
+        .to.be.revertedWithCustomError(zeto, "InvalidProofFieldArity")
+        .withArgs(2, 10);
+    });
+
+    it("forcedTransfer rejects more than two seized notes", async function () {
+      await expect(
+        zeto
+          .connect(deployer)
+          .forcedTransfer(
+            CLAWBACK_KEY_ID,
+            [0xb1],
+            encodeForcedTransferProof(
+              [0xc1n, 0xc2n, 0xc3n],
+              await zeto.getRoot(),
+              [1, 1],
+              1,
+              [1, 2],
+              words(ENC_RECEIVER, 3000n),
+              words(ENC_AUTHORITY, 4000n),
+              words(ENC_AUTHORITY, 5000n),
+              DUMMY_PROOF,
+            ),
+            "0x",
+          ),
+      )
+        .to.be.revertedWithCustomError(zeto, "InvalidProofFieldArity")
         .withArgs(2, 3);
     });
 
-    it("rejects args shorter than the 192-byte proof context", async function () {
-      const short = "0x" + "11".repeat(191);
-      await expect(codec.buildTransfer(transferProof(), short))
-        .to.be.revertedWithCustomError(codec, "InvalidArgsLength")
-        .withArgs(191);
+    it("deposit rejects a third output commitment", async function () {
+      await expect(
+        zeto
+          .connect(Alice.signer)
+          .deposit(
+            1,
+            [0xb1, 0xb2, 0xb3],
+            encodeDepositProof(
+              1,
+              [1, 2],
+              words(ENC_RECEIVER, 3000n),
+              words(ENC_AUTHORITY, 4000n),
+              words(ENC_AUTHORITY, 5000n),
+              DUMMY_PROOF,
+            ),
+            "0x",
+          ),
+      )
+        .to.be.revertedWithCustomError(zeto, "InvalidProofFieldArity")
+        .withArgs(2, 3);
     });
-
     it("arity-shifted transfer proof cannot desynchronize the two nullifier families", async function () {
       this.timeout(600000);
       const activeRoot = (
@@ -2775,7 +2935,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp1,
       );
       await (
@@ -2784,12 +2944,12 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
           honest.outputCommitments.filter((c) => c !== 0n),
           encodeTransferProof(
             honest.utxosRoot!,
-            honest.enfNullifiers,
+            honest.clawbackNullifiers,
             honest.encryptionNonce,
             honest.ecdhPublicKey,
             honest.encRecv!,
             honest.encArb!,
-            honest.encEnf,
+            honest.encClawback,
             honest.encodedProof,
           ),
           "0x",
@@ -2803,9 +2963,9 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       );
 
       const ownerN = honest.nullifiers!;
-      const enfN = honest.enfNullifiers;
+      const clawbackN = honest.clawbackNullifiers;
       expect(await zeto.ownerNullifierSpent(ownerN[0])).to.be.true;
-      expect(await zeto.enforcementNullifierSpent(enfN[0])).to.be.true;
+      expect(await zeto.clawbackNullifierSpent(clawbackN[0])).to.be.true;
 
       // 2. Build a second genuine proof spending the very same notes again.
       const stolen1 = newUTXO(60, Bob);
@@ -2820,59 +2980,66 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp2,
       );
 
-      // Submitted honestly it is rejected: the owner nullifiers are spent.
+      // Submitted honestly it is rejected: the notes are spent.
       await expect(
         zeto.connect(Alice.signer).transfer(
           replay.nullifiers!.filter((n) => n !== 0n),
           replay.outputCommitments.filter((c) => c !== 0n),
           encodeTransferProof(
             replay.utxosRoot!,
-            replay.enfNullifiers,
+            replay.clawbackNullifiers,
             replay.encryptionNonce,
             replay.ecdhPublicKey,
             replay.encRecv!,
             replay.encArb!,
-            replay.encEnf,
-            replay.encodedProof,
-          ),
-          "0x",
-        ),
-      ).to.be.reverted;
-
-      // 3. Re-pack the same proof bytes so the codec shifts the two nullifier
-      //    families by exactly two slots. pi is bit-identical to the honest
-      //    vector, so the Groth16 proof still verifies, but the contract would
-      //    mark the *enforcement* tags in the owner mapping and mark nothing at
-      //    all in the enforcement mapping — re-spending fully spent notes.
-      const shiftedEncE = [...(replay.encEnf as any[]), ownerN[0], ownerN[1]];
-      expect(shiftedEncE.length).to.equal(ENC_AUTHORITY + 2);
-
-      await expect(
-        zeto.connect(Alice.signer).transfer(
-          enfN as any, // enforcement tags posing as owner nullifiers
-          replay.outputCommitments.filter((c) => c !== 0n),
-          encodeTransferProof(
-            replay.utxosRoot!,
-            [], // enfN emptied to preserve total length
-            replay.encryptionNonce,
-            replay.ecdhPublicKey,
-            replay.encRecv!,
-            replay.encArb!,
-            shiftedEncE,
+            replay.encClawback,
             replay.encodedProof,
           ),
           "0x",
         ),
       )
-        .to.be.revertedWithCustomError(codec, "InvalidProofFieldArity")
-        .withArgs(ENC_AUTHORITY, ENC_AUTHORITY + 2);
+        .to.be.revertedWithCustomError(zeto, "ClawbackNullifierAlreadySpent")
+        .withArgs(replay.clawbackNullifiers[0]);
+
+      // 3. Re-pack the same proof bytes so the codec would shift the two
+      //    nullifier families by exactly two slots. pi would be bit-identical
+      //    to the honest vector, so the Groth16 proof would still verify, but
+      //    the contract would mark the clawback tags in the owner mapping and
+      //    mark nothing at all in the clawback mapping — re-spending fully
+      //    spent notes.
+      const shiftedEncClawback = [
+        ...(replay.encClawback as any[]),
+        ownerN[0],
+        ownerN[1],
+      ];
+      expect(shiftedEncClawback.length).to.equal(ENC_AUTHORITY + 2);
+
+      await expect(
+        zeto.connect(Alice.signer).transfer(
+          clawbackN as any, // clawback tags posing as owner nullifiers
+          replay.outputCommitments.filter((c) => c !== 0n),
+          encodeTransferProof(
+            replay.utxosRoot!,
+            [], // clawback nullifiers emptied to preserve total length
+            replay.encryptionNonce,
+            replay.ecdhPublicKey,
+            replay.encRecv!,
+            replay.encArb!,
+            shiftedEncClawback,
+            replay.encodedProof,
+          ),
+          "0x",
+        ),
+      )
+        .to.be.revertedWithCustomError(zeto, "InvalidProofFieldArity")
+        .withArgs(2, 0);
 
       // The notes stayed spent and no new commitment was created.
-      expect(await zeto.ownerNullifierSpent(enfN[0])).to.be.false;
+      expect(await zeto.ownerNullifierSpent(clawbackN[0])).to.be.false;
       for (const c of replay.outputCommitments) {
         if (c !== 0n) expect(await zeto.spent(c)).to.equal(0n); // UTXOStatus.UNKNOWN
       }
@@ -2928,17 +3095,17 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
       const proofBytes = encodeWithdrawProof(
         wp.utxosRoot!,
-        wp.enfNullifiers,
+        wp.clawbackNullifiers,
         wp.encryptionNonce,
         wp.ecdhPublicKey,
         wp.encArb!,
-        wp.encEnf,
+        wp.encClawback,
         wp.encodedProof,
       );
       const args = [
@@ -2961,7 +3128,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         genKeypair(),
         malicious.target,
       );
@@ -2974,11 +3141,11 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
             nested.changeCommitment,
             encodeWithdrawProof(
               nested.utxosRoot!,
-              nested.enfNullifiers,
+              nested.clawbackNullifiers,
               nested.encryptionNonce,
               nested.ecdhPublicKey,
               nested.encArb!,
-              nested.encEnf,
+              nested.encClawback,
               nested.encodedProof,
             ),
             "0x",
@@ -3001,10 +3168,15 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       for (const n of wp.ownerNullifiers!) {
         if (n !== 0n) expect(await zeto.ownerNullifierSpent(n)).to.be.true;
       }
-      for (const n of wp.enfNullifiers) {
-        if (n !== 0n)
-          expect(await zeto.enforcementNullifierSpent(n)).to.be.true;
+      for (const n of wp.clawbackNullifiers) {
+        if (n !== 0n) expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
       }
+
+      // Replaying the proof stops on its clawback nullifiers, which are
+      // recorded before the owner nullifiers are checked.
+      await expect(zeto.connect(Alice.signer).withdraw(...(args as any)))
+        .to.be.revertedWithCustomError(zeto, "ClawbackNullifierAlreadySpent")
+        .withArgs(wp.clawbackNullifiers[0]);
     });
 
     it("a failing ERC-20 transfer reverts the whole withdrawal", async function () {
@@ -3034,7 +3206,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
@@ -3047,25 +3219,25 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
             wp.changeCommitment,
             encodeWithdrawProof(
               wp.utxosRoot!,
-              wp.enfNullifiers,
+              wp.clawbackNullifiers,
               wp.encryptionNonce,
               wp.ecdhPublicKey,
               wp.encArb!,
-              wp.encEnf,
+              wp.encClawback,
               wp.encodedProof,
             ),
             "0x",
           ),
-      ).to.be.reverted;
+      ).to.be.revertedWithCustomError(empty, "ERC20InsufficientBalance");
 
       // The revert rolls the spend back: both notes remain spendable.
       for (const n of wp.ownerNullifiers!) {
         if (n !== 0n)
           expect(await emptyZeto.ownerNullifierSpent(n)).to.be.false;
       }
-      for (const n of wp.enfNullifiers) {
+      for (const n of wp.clawbackNullifiers) {
         if (n !== 0n)
-          expect(await emptyZeto.enforcementNullifierSpent(n)).to.be.false;
+          expect(await emptyZeto.clawbackNullifierSpent(n)).to.be.false;
       }
     });
 
@@ -3086,7 +3258,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
 
@@ -3100,11 +3272,11 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
             wp.changeCommitment,
             encodeWithdrawProof(
               wp.utxosRoot!,
-              wp.enfNullifiers,
+              wp.clawbackNullifiers,
               wp.encryptionNonce,
               wp.ecdhPublicKey,
               wp.encArb!,
-              wp.encEnf,
+              wp.encClawback,
               wp.encodedProof,
             ),
             "0x",
@@ -3117,43 +3289,9 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     });
   });
 
-  // ── enforcement-nullifier staging lifecycle ──
+  // ── verification without spending ──
 
-  describe("pending enforcement-nullifier staging", function () {
-    // `pendingEnfNullifiers` is field 0 of the ERC-7201 Layout, so it lives at
-    // the namespace slot itself; for a dynamic array that slot holds the length.
-    // Reading it directly keeps the invariant observable without widening the
-    // production ABI with a view helper.
-    const AENKNRE_SLOT = ethers.toBeHex(
-      BigInt(
-        ethers.keccak256(
-          AbiCoder.defaultAbiCoder().encode(
-            ["uint256"],
-            [
-              BigInt(
-                ethers.keccak256(ethers.toUtf8Bytes("zeto.storage.aenknre")),
-              ) - 1n,
-            ],
-          ),
-        ),
-      ) & ~0xffn,
-      32,
-    );
-
-    async function pendingLength(): Promise<bigint> {
-      return BigInt(
-        await ethers.provider.getStorage(zeto.target, AENKNRE_SLOT),
-      );
-    }
-
-    it("the namespace slot is a well-formed ERC-7201 slot", function () {
-      // The low byte must be zero, which is what leaves room for the 256 slots
-      // a namespace may occupy and what tooling recomputing the namespace
-      // expects to find. Every read below addresses this slot, so if the mask
-      // were missing they would all be reading somewhere else.
-      expect(BigInt(AENKNRE_SLOT) & 0xffn).to.equal(0n);
-    });
-
+  describe("constructPublicSignalsAndVerifyProof", function () {
     before(async function () {
       const activeRoot = (
         await complianceProof(smtCompAllActive, Alice.babyJubPublicKey)
@@ -3161,21 +3299,16 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
       await (
         await zeto.connect(deployer).setComplianceRoot(activeRoot, "0x")
       ).wait();
-
-      // Earlier suites drew the pool's reserves down; top them up so the
-      // withdraw below exercises staging rather than ERC-20 custody.
-      await (await erc20.connect(deployer).mint(zeto.target, 10000)).wait();
     });
 
-    it("staging is cleared after a successful transfer", async function () {
+    it("verifies a transfer proof without recording any nullifier", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(30, Alice);
-      const u2 = newUTXO(70, Alice);
+      const u1 = newUTXO(35, Alice);
+      const u2 = newUTXO(65, Alice);
       await mintAndTrack([u1, u2]);
 
-      const out1 = newUTXO(60, Bob);
-      const out2 = newUTXO(40, Alice);
-      const ephKp = genKeypair();
+      const out1 = newUTXO(65, Bob);
+      const out2 = newUTXO(35, Alice);
       const tp = await proveTransfer(
         Alice,
         [u1, u2],
@@ -3185,147 +3318,241 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
-        ephKp,
+        ClawbackAuthority,
+        genKeypair(),
       );
-
-      await (
-        await zeto.connect(Alice.signer).transfer(
-          tp.nullifiers!.filter((n) => n !== 0n),
-          tp.outputCommitments.filter((c) => c !== 0n),
-          encodeTransferProof(
-            tp.utxosRoot!,
-            tp.enfNullifiers,
-            tp.encryptionNonce,
-            tp.ecdhPublicKey,
-            tp.encRecv!,
-            tp.encArb!,
-            tp.encEnf,
-            tp.encodedProof,
-          ),
-          "0x",
-        )
-      ).wait();
-      await trackUtxos([smtAlice, smtBob], out1, out2);
-
-      for (const n of tp.enfNullifiers) {
-        if (n !== 0n)
-          expect(await zeto.enforcementNullifierSpent(n)).to.be.true;
-      }
-      expect(await pendingLength()).to.equal(0n);
-    });
-
-    it("staging is cleared after a successful withdraw", async function () {
-      this.timeout(600000);
-      const u1 = newUTXO(45, Alice);
-      const u2 = newUTXO(55, Alice);
-      await mintAndTrack([u1, u2]);
-
-      const changeUtxo = newUTXO(20, Alice);
-      const ephKp = genKeypair();
-      const wp = await proveWithdraw(
-        Alice,
-        [u1, u2],
-        changeUtxo,
-        80,
-        smtAlice,
-        smtKyc,
-        smtCompAllActive,
-        Arbiter,
-        Enforcer,
-        ephKp,
+      const proofBytes = encodeTransferProof(
+        tp.utxosRoot!,
+        tp.clawbackNullifiers,
+        tp.encryptionNonce,
+        tp.ecdhPublicKey,
+        tp.encRecv!,
+        tp.encArb!,
+        tp.encClawback,
+        tp.encodedProof,
       );
+      const args = [tp.nullifiers!, tp.outputCommitments, proofBytes, false];
 
+      // The proof verifies, so the reads below follow a call that ran in full.
+      expect(
+        await zeto
+          .connect(Alice.signer)
+          .constructPublicSignalsAndVerifyProof.staticCall(...args),
+      ).to.be.true;
       await (
         await zeto
           .connect(Alice.signer)
-          .withdraw(
-            80,
-            wp.ownerNullifiers!,
-            wp.changeCommitment,
-            encodeWithdrawProof(
-              wp.utxosRoot!,
-              wp.enfNullifiers,
-              wp.encryptionNonce,
-              wp.ecdhPublicKey,
-              wp.encArb!,
-              wp.encEnf,
-              wp.encodedProof,
-            ),
-            "0x",
-          )
+          .constructPublicSignalsAndVerifyProof(...args)
       ).wait();
-      await trackUtxos([smtAlice, smtBob], changeUtxo);
-
-      for (const n of wp.enfNullifiers) {
-        if (n !== 0n)
-          expect(await zeto.enforcementNullifierSpent(n)).to.be.true;
+      for (const n of tp.clawbackNullifiers) {
+        expect(await zeto.clawbackNullifierSpent(n)).to.be.false;
       }
-      expect(await pendingLength()).to.equal(0n);
+      for (const n of tp.nullifiers!) {
+        expect(await zeto.ownerNullifierSpent(n)).to.be.false;
+      }
+
+      // Nothing was spent, so the same proof still transfers the notes.
+      await (
+        await zeto
+          .connect(Alice.signer)
+          .transfer(tp.nullifiers!, tp.outputCommitments, proofBytes, "0x")
+      ).wait();
+      for (const n of tp.clawbackNullifiers) {
+        expect(await zeto.clawbackNullifierSpent(n)).to.be.true;
+      }
+      await trackUtxos([smtAlice, smtBob], out1, out2);
+    });
+  });
+
+  // ── arbiter rotation and upgrade ──
+
+  describe("arbiter rotation and UUPS upgrade", function () {
+    // Rotating the arbiter changes the key every later proof is sealed to, so
+    // this block runs against a token of its own. Its second case upgrades the
+    // token the first case left behind.
+    let owner: Signer;
+    let token: any;
+    let smt: Merkletree;
+    let NewArbiter: User;
+    let aliceChange: UTXO;
+    let spent: { owner: BigInt[]; clawback: BigInt[] };
+
+    before(async function () {
+      this.timeout(600000);
+      ({ owner, token, smt } = await deployTokenBackedBy(
+        erc20.target,
+        "arbiter-rotation",
+      ));
+      NewArbiter = await newUser((await ethers.getSigners())[7]);
     });
 
-    it("a later operation marks only its own enforcement nullifiers", async function () {
+    it("after a rotation, proofs are sealed to the new arbiter and events carry its key ID", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(15, Alice);
-      const u2 = newUTXO(85, Alice);
-      await mintAndTrack([u1, u2]);
+      await expect(token.connect(owner).setArbiter(NewArbiter.babyJubPublicKey))
+        .to.emit(token, "ArbiterUpdated")
+        .withArgs(NewArbiter.babyJubPublicKey, 2);
 
-      // A forced transfer consumes no staged transfer/withdraw values, so after
-      // the preceding operations nothing stale may be marked on its behalf.
-      const fresh = newUTXO(11, Alice);
-      const other = newUTXO(89, Alice);
-      const staleTag = computeEnforcementNullifier(
-        Alice.babyJubPrivateKey,
-        Enforcer.babyJubPublicKey,
-        fresh.hash as bigint,
+      const u1 = newUTXO(60, Alice);
+      const u2 = newUTXO(40, Alice);
+      await mintInto(token, owner, [smt], [u1, u2]);
+      const toBob = newUTXO(70, Bob);
+      aliceChange = newUTXO(30, Alice);
+      const submit = (tp: ProveResult) =>
+        token
+          .connect(Alice.signer)
+          .transfer(
+            tp.nullifiers!,
+            tp.outputCommitments,
+            encodeTransferProof(
+              tp.utxosRoot!,
+              tp.clawbackNullifiers,
+              tp.encryptionNonce,
+              tp.ecdhPublicKey,
+              tp.encRecv!,
+              tp.encArb!,
+              tp.encClawback,
+              tp.encodedProof,
+            ),
+            "0x",
+          );
+
+      // A proof sealed to the arbiter the token no longer injects is refused.
+      const stale = await proveTransfer(
+        Alice,
+        [u1, u2],
+        [toBob, aliceChange],
+        [Bob, Alice],
+        smt,
+        smtKyc,
+        smtCompAllActive,
+        Arbiter,
+        ClawbackAuthority,
+        genKeypair(),
       );
-      expect(await zeto.enforcementNullifierSpent(staleTag)).to.be.false;
+      await expect(submit(stale)).to.be.revertedWithCustomError(
+        token,
+        "InvalidProof",
+      );
 
-      const outBob = newUTXO(100, Bob);
       const ephKp = genKeypair();
       const tp = await proveTransfer(
         Alice,
         [u1, u2],
-        [outBob, ZERO_UTXO],
-        [Bob, Bob],
-        smtAlice,
+        [toBob, aliceChange],
+        [Bob, Alice],
+        smt,
         smtKyc,
         smtCompAllActive,
-        Arbiter,
-        Enforcer,
+        NewArbiter,
+        ClawbackAuthority,
         ephKp,
       );
+      const result = await (await submit(tp)).wait();
+      await trackUtxos([smt], toBob, aliceChange);
+      spent = { owner: tp.nullifiers!, clawback: tp.clawbackNullifiers };
 
+      const ev = findEvent(token, result!, "UTXOTransferFreezeClawback");
+      expect(ev!.args.arbiterKeyId).to.equal(2);
+      const arbPlain = decryptAuthority(
+        ev!.args.encryptedValuesForArbiter,
+        NewArbiter.babyJubPrivateKey,
+        ephKp.pubKey,
+        ev!.args.encryptionNonce,
+      );
+      expect(arbPlain[0]).to.equal(Alice.babyJubPublicKey[0]); // senderPubX
+      expect(arbPlain[2]).to.equal(60n); // in1Value
+      expect(arbPlain[4]).to.equal(40n); // in2Value
+
+      // The earlier key stays resolvable by the ID its events carry.
+      expect(await token.getArbiterKey(1)).to.deep.equal(
+        Arbiter.babyJubPublicKey,
+      );
+    });
+
+    it("a UUPS upgrade keeps the keys, roots, and spent sets", async function () {
+      this.timeout(600000);
+      const implBefore = await upgrades.erc1967.getImplementationAddress(
+        token.target,
+      );
+      const roots = async () => [
+        await token.getRoot(),
+        await token.getIdentitiesRoot(),
+        await token.getComplianceRoot(),
+      ];
+      const rootsBefore = await roots();
+      const verifierBefore = await token.getForcedTransferVerifier();
+
+      // Upgrading through the plugin also validates the new implementation
+      // and its storage layout against the deployed one.
+      const { libraries } = await deployDependencies();
+      const factory = await getLinkedContractFactory(TOKEN, libraries);
+      await upgrades.upgradeProxy(token.target, factory.connect(owner), {
+        kind: "uups",
+        unsafeAllow: ["delegatecall", "external-library-linking"],
+        redeployImplementation: "always",
+      } as any);
+      expect(
+        await upgrades.erc1967.getImplementationAddress(token.target),
+      ).to.not.equal(implBefore);
+
+      expect(await roots()).to.deep.equal(rootsBefore);
+      expect(await token.getForcedTransferVerifier()).to.equal(verifierBefore);
+      expect(await token.getArbiterKeyId()).to.equal(2);
+      expect(await token.getArbiter()).to.deep.equal(
+        NewArbiter.babyJubPublicKey,
+      );
+      expect(await token.getArbiterKey(1)).to.deep.equal(
+        Arbiter.babyJubPublicKey,
+      );
+      for (const n of spent.owner) {
+        expect(await token.ownerNullifierSpent(n)).to.be.true;
+      }
+      for (const n of spent.clawback) {
+        expect(await token.clawbackNullifierSpent(n)).to.be.true;
+      }
+      await expect(
+        token
+          .connect(owner)
+          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+      ).to.be.revertedWithCustomError(token, "ClawbackAuthorityAlreadySet");
+      await expect(token.connect(owner).setERC20(erc20.target))
+        .to.be.revertedWithCustomError(token, "ERC20AlreadySet")
+        .withArgs(erc20.target);
+
+      // The upgraded token still spends a note created before the upgrade.
+      const tp = await proveTransfer(
+        Alice,
+        [aliceChange, ZERO_UTXO],
+        [newUTXO(10, Bob), newUTXO(20, Alice)],
+        [Bob, Alice],
+        smt,
+        smtKyc,
+        smtCompAllActive,
+        NewArbiter,
+        ClawbackAuthority,
+        genKeypair(),
+      );
       await (
-        await zeto.connect(Alice.signer).transfer(
+        await token.connect(Alice.signer).transfer(
           tp.nullifiers!.filter((n) => n !== 0n),
-          tp.outputCommitments.filter((c) => c !== 0n),
+          tp.outputCommitments,
           encodeTransferProof(
             tp.utxosRoot!,
-            tp.enfNullifiers,
+            tp.clawbackNullifiers,
             tp.encryptionNonce,
             tp.ecdhPublicKey,
             tp.encRecv!,
             tp.encArb!,
-            tp.encEnf,
+            tp.encClawback,
             tp.encodedProof,
           ),
           "0x",
         )
       ).wait();
-      await trackUtxos([smtAlice, smtBob], outBob);
-
-      // Only this transaction's tags were marked; the unrelated note is untouched.
-      for (const n of tp.enfNullifiers) {
-        if (n !== 0n)
-          expect(await zeto.enforcementNullifierSpent(n)).to.be.true;
-      }
-      expect(await zeto.enforcementNullifierSpent(staleTag)).to.be.false;
-      expect(other.hash).to.not.equal(0n);
-      expect(await pendingLength()).to.equal(0n);
+      expect(await token.clawbackNullifierSpent(tp.clawbackNullifiers[0])).to.be
+        .true;
     });
   });
-
   // ── deposit collateral conservation ──
 
   describe("deposit collateral", function () {
@@ -3348,7 +3575,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
       return { dp, utxos: [o1, o2] };
@@ -3387,7 +3614,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
               dp.ecdhPublicKey,
               dp.encRecv!,
               dp.encArb!,
-              dp.encEnf,
+              dp.encClawback,
               dp.encodedProof,
             ),
             "0x",
@@ -3422,7 +3649,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
               dp.ecdhPublicKey,
               dp.encRecv!,
               dp.encArb!,
-              dp.encEnf,
+              dp.encClawback,
               dp.encodedProof,
             ),
             "0x",
@@ -3454,7 +3681,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
               dp.ecdhPublicKey,
               dp.encRecv!,
               dp.encArb!,
-              dp.encEnf,
+              dp.encClawback,
               dp.encodedProof,
             ),
             "0x",
@@ -3486,15 +3713,14 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
               dp.ecdhPublicKey,
               dp.encRecv!,
               dp.encArb!,
-              dp.encEnf,
+              dp.encClawback,
               dp.encodedProof,
             ),
             "0x",
           ),
-      ).to.be.revertedWithCustomError(
-        await ethers.getContractAt("Zeto_AENKNRETransferFacet", zeto.target),
-        "SafeERC20FailedOperation",
-      );
+      )
+        .to.be.revertedWithCustomError(zeto, "SafeERC20FailedOperation")
+        .withArgs(feeToken.target);
 
       await (await feeToken.setFailTransferFrom(false)).wait();
     });
@@ -3530,7 +3756,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         ephKp,
       );
       const payload = [
@@ -3539,11 +3765,11 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         wp.changeCommitment,
         encodeWithdrawProof(
           wp.utxosRoot!,
-          wp.enfNullifiers,
+          wp.clawbackNullifiers,
           wp.encryptionNonce,
           wp.ecdhPublicKey,
           wp.encArb!,
-          wp.encEnf,
+          wp.encClawback,
           wp.encodedProof,
         ),
         "0x",
@@ -3587,7 +3813,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         smtKyc,
         smtCompAllActive,
         Arbiter,
-        Enforcer,
+        ClawbackAuthority,
         genKeypair(),
         Bob.ethAddress,
       );
@@ -3597,11 +3823,11 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
         wp.changeCommitment,
         encodeWithdrawProof(
           wp.utxosRoot!,
-          wp.enfNullifiers,
+          wp.clawbackNullifiers,
           wp.encryptionNonce,
           wp.ecdhPublicKey,
           wp.encArb!,
-          wp.encEnf,
+          wp.encClawback,
           wp.encodedProof,
         ),
         "0x",
@@ -3622,7 +3848,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
   // ── inherited lock paths ──
 
   describe("inherited lock paths", function () {
-    // The enforced token does not support locking. There is no locked-transfer
+    // The token does not support locking. There is no locked-transfer
     // circuit, so the deployment configures the lock verifier to the zero
     // address; under the lock-identifier model `createLock` never reaches that
     // verifier, and the inherited hook would instead build a seven-signal
@@ -3631,7 +3857,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     // hooks are overridden to revert {LockingNotSupported} and no lock can
     // ever come into existence. These tests pin every entry point of the
     // lifecycle, so a future change to the inherited chain cannot quietly open
-    // a route that bypasses the AENKNR-E proof, the KYC and compliance checks,
+    // a route that bypasses the token's proofs, the KYC and compliance checks,
     // and the dual-nullifier state transition.
     const CREATE_LOCK_ARGS =
       "tuple(bytes32 txId,uint256[] inputs,uint256[] outputs," +
@@ -3652,7 +3878,7 @@ describe("Zeto AENKNR-E: enforced fungible token with KYC, compliance, non-repud
     );
     const txIdArgs = new AbiCoder().encode(["tuple(bytes32 txId)"], [[TX_ID]]);
 
-    it("createLock reverts because the enforced token has no lock circuit", async function () {
+    it("createLock reverts because the token has no lock circuit", async function () {
       await expect(
         zeto
           .connect(Alice.signer)

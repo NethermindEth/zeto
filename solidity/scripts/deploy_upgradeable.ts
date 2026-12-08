@@ -1,7 +1,10 @@
 import { ethers, ignition, upgrades } from "hardhat";
 import { Logger, ILogObj } from "tslog";
 const logLevel = process.env.LOG_LEVEL || "3";
-export const logger: Logger<ILogObj> = new Logger({ name: "deploy_upgradeable", minLevel: parseInt(logLevel) });
+export const logger: Logger<ILogObj> = new Logger({
+  name: "deploy_upgradeable",
+  minLevel: parseInt(logLevel),
+});
 
 import erc20Module from "../ignition/modules/erc20";
 import { getLinkedContractFactory, deploy } from "./lib/common";
@@ -19,7 +22,7 @@ export async function deployFungible(tokenName: string, erc20Address?: string) {
     logger.debug(`Using existing ERC20 contract at: ${erc20.target}`);
   }
   const verifiersDeployer = require(`./tokens/${tokenName}`);
-  const { deployer, args, codec, transferFacet, libraries } =
+  const { deployer, args, forcedTransferVerifier, libraries } =
     await verifiersDeployer.deployDependencies();
 
   let zetoFactory;
@@ -43,15 +46,11 @@ export async function deployFungible(tokenName: string, erc20Address?: string) {
   const tx3 = await zeto.connect(deployer).setERC20(erc20.target);
   await tx3.wait();
 
-  // Enforced variants split the proof paths into an external codec and a
-  // transfer facet; both addresses are set once, after deployment.
-  if (codec) {
-    const tx4 = await zeto.connect(deployer).setCodec(codec);
+  if (forcedTransferVerifier) {
+    const tx4 = await zeto
+      .connect(deployer)
+      .setForcedTransferVerifier(forcedTransferVerifier);
     await tx4.wait();
-  }
-  if (transferFacet) {
-    const tx5 = await zeto.connect(deployer).setTransferFacet(transferFacet);
-    await tx5.wait();
   }
 
   logger.debug(`ZetoToken deployed: ${zeto.target}`);

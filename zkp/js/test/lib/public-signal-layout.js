@@ -23,7 +23,7 @@
 //
 // It also pins the three numbers that must agree at the contract boundary:
 //   circuit nPublic == generated verifier `_pubSignals` arity == PI_LEN_* in
-//   solidity/contracts/lib/aenknre_codec.sol
+//   solidity/contracts/lib/kyc_non_repudiation_freeze_clawback_codec.sol
 
 const { expect } = require("chai");
 const fs = require("fs");
@@ -74,7 +74,7 @@ describe("AENKNR-E public signal layout", () => {
         SOLIDITY,
         "contracts",
         "lib",
-        "aenknre_codec.sol",
+        "kyc_non_repudiation_freeze_clawback_codec.sol",
       );
 
       // The circuit artifacts are gitignored build output and the two Solidity
