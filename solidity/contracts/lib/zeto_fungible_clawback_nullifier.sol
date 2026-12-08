@@ -44,19 +44,65 @@ abstract contract ZetoFungibleClawbackNullifier is
 {
     using AuthorityKeys for AuthorityKeys.Set;
 
-    /// @dev Set-once because the note commitments do not bind the clawback
-    ///   key. A second key would let the owner derive a clawback nullifier the
-    ///   authority never sees, so one note could be both spent and seized.
-    function setClawbackAuthority(uint256[2] memory newKey) public onlyOwner {
-        AuthorityKeys.Set storage keys = ZetoFungibleClawbackNullifierStorage
-            .layout()
-            .clawbackAuthorities;
-        (uint256 currentId, ) = keys.current();
-        if (currentId != 0) {
-            revert ClawbackAuthorityAlreadySet();
-        }
-        uint256 keyId = keys.add(newKey);
+    function addClawbackAuthority(uint256[2] memory newKey) public onlyOwner {
+        uint256 keyId = _clawbackAuthorities().add(newKey);
         emit ClawbackAuthorityUpdated(newKey, keyId);
+    }
+
+    function getCurrentClawbackAuthority()
+        public
+        view
+        returns (uint256[2] memory key)
+    {
+        (, key) = _clawbackAuthorities().current();
+    }
+
+    function getCurrentClawbackKeyId() public view returns (uint256 keyId) {
+        (keyId, ) = _clawbackAuthorities().current();
+    }
+
+    function getClawbackAuthority(
+        uint256 keyId
+    ) public view returns (uint256[2] memory) {
+        return _clawbackAuthorities().get(keyId);
+    }
+
+    function getClawbackAuthorityKeyId(
+        uint256[2] memory key
+    ) public view returns (uint256) {
+        return _clawbackAuthorities().idOf(key);
+    }
+
+    function clawbackAuthorityCount() public view returns (uint256) {
+        return _clawbackAuthorities().keys.length;
+    }
+
+    function retireClawbackAuthority(uint256 keyId) external onlyOwner {
+        _clawbackAuthorities().retire(keyId);
+        emit ClawbackAuthorityKeyRetired(keyId);
+    }
+
+    function rotateAndRetireClawbackAuthority(
+        uint256[2] calldata newKey
+    ) external onlyOwner {
+        uint256 keyId = _clawbackAuthorities().rotateAndRetire(newKey);
+        emit ClawbackAuthorityUpdated(newKey, keyId);
+        emit ClawbackAuthorityKeyRetired(keyId - 1);
+    }
+
+    function isClawbackAuthorityRetired(
+        uint256 keyId
+    ) public view returns (bool) {
+        return _clawbackAuthorities().retired[keyId];
+    }
+
+    function isClawbackAuthorityActive(
+        uint256 keyId
+    ) external view returns (bool) {
+        return
+            keyId != 0 &&
+            keyId <= clawbackAuthorityCount() &&
+            !isClawbackAuthorityRetired(keyId);
     }
 
     function setForcedTransferVerifier(
@@ -96,8 +142,12 @@ abstract contract ZetoFungibleClawbackNullifier is
             revert ForcedTransferVerifierNotSet();
         }
         _requireClawbackAuthoritySet();
-        // Reverts for an ID no key is registered under.
-        $.clawbackAuthorities.get(clawbackKeyId);
+        uint256[2] memory seizureKey = $.clawbackAuthorities.get(
+            clawbackKeyId
+        );
+        if (isClawbackAuthorityRetired(clawbackKeyId)) {
+            revert ClawbackAuthorityRetired(clawbackKeyId);
+        }
 
         validateOutputs(outputs);
         (, uint256[] memory paddedOutputs) = checkAndPadCommitments(
@@ -109,7 +159,11 @@ abstract contract ZetoFungibleClawbackNullifier is
             Commonlib.Proof memory proofStruct,
             uint256[] memory clawbackNullifiers,
             uint256 root
-        ) = _constructForcedTransferPublicInputs(paddedOutputs, proof);
+        ) = _constructForcedTransferPublicInputs(
+                seizureKey,
+                paddedOutputs,
+                proof
+            );
         validateRoot(root);
         _spendClawbackNullifiers(clawbackNullifiers);
         if (
@@ -124,7 +178,7 @@ abstract contract ZetoFungibleClawbackNullifier is
         }
         processOutputs(paddedOutputs);
 
-        _emitForcedTransferEvent(outputs, proof, data);
+        _emitForcedTransferEvent(clawbackKeyId, outputs, proof, data);
     }
 
     function clawbackNullifierSpent(uint256 n) public view returns (bool) {
@@ -216,13 +270,19 @@ abstract contract ZetoFungibleClawbackNullifier is
         view
         returns (uint256 keyId, uint256[2] memory key)
     {
-        (keyId, key) = ZetoFungibleClawbackNullifierStorage
-            .layout()
-            .clawbackAuthorities
-            .current();
+        (keyId, key) = _clawbackAuthorities().current();
         if (keyId == 0) {
             revert ClawbackAuthorityNotSet();
         }
+    }
+
+    function _clawbackAuthorities()
+        private
+        view
+        returns (AuthorityKeys.Set storage)
+    {
+        return
+            ZetoFungibleClawbackNullifierStorage.layout().clawbackAuthorities;
     }
 
     /// @dev Returns the clawback nullifiers a {transfer} proof publishes, one
@@ -240,8 +300,11 @@ abstract contract ZetoFungibleClawbackNullifier is
     /// @dev Returns the public inputs and proof points of a {forcedTransfer}
     ///   proof, the clawback nullifiers it publishes, one per input slot, and
     ///   the commitment tree root it proves the seized notes against.
-    ///   `outputs` is padded to the circuit's output count.
+    ///   `seizureKey` is the registered key that the call's `clawbackKeyId`
+    ///   names, which the seized notes must bind. `outputs` is padded to the
+    ///   circuit's output count.
     function _constructForcedTransferPublicInputs(
+        uint256[2] memory seizureKey,
         uint256[] memory outputs,
         bytes calldata proof
     )
@@ -255,8 +318,10 @@ abstract contract ZetoFungibleClawbackNullifier is
             uint256 root
         );
 
-    /// @dev Emits the event for a completed {forcedTransfer}.
+    /// @dev Emits the event for a completed {forcedTransfer} that
+    ///   the key under `seizureKeyId` authorized.
     function _emitForcedTransferEvent(
+        uint256 seizureKeyId,
         uint256[] calldata outputs,
         bytes calldata proof,
         bytes calldata data
