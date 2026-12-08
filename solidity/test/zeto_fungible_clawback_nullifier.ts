@@ -158,17 +158,20 @@ describe("ZetoFungibleClawbackNullifier", function () {
   }
 
   describe("clawback authority", function () {
-    it("sets the clawback authority once, under ID 1", async function () {
+    it("adds clawback authority keys under consecutive IDs", async function () {
       const [key1, key2] = [newKey(), newKey()];
-      await expect(zeto.setClawbackAuthority(key1))
+      await expect(zeto.addClawbackAuthority(key1))
         .to.emit(zeto, "ClawbackAuthorityUpdated")
         .withArgs(key1, 1n);
-      await expect(
-        zeto.setClawbackAuthority(key2),
-      ).to.be.revertedWithCustomError(zeto, "ClawbackAuthorityAlreadySet");
+      await expect(zeto.addClawbackAuthority(key2))
+        .to.emit(zeto, "ClawbackAuthorityUpdated")
+        .withArgs(key2, 2n);
       expect(
         BigInt(await ethers.provider.getStorage(zeto.target, STORAGE_SLOT)),
-      ).to.equal(1n);
+      ).to.equal(2n);
+      const [keyId, current] = await zeto.requireClawbackAuthoritySet();
+      expect(keyId).to.equal(2n);
+      expect(current).to.deep.equal(key2);
     });
 
     it("reverts ClawbackAuthorityNotSet until the authority is set", async function () {
@@ -177,7 +180,7 @@ describe("ZetoFungibleClawbackNullifier", function () {
       ).to.be.revertedWithCustomError(zeto, "ClawbackAuthorityNotSet");
 
       const key = newKey();
-      await (await zeto.setClawbackAuthority(key)).wait();
+      await (await zeto.addClawbackAuthority(key)).wait();
       const [keyId, stored] = await zeto.requireClawbackAuthoritySet();
       expect(keyId).to.equal(1n);
       expect(stored[0]).to.equal(key[0]);
@@ -185,16 +188,16 @@ describe("ZetoFungibleClawbackNullifier", function () {
     });
 
     it("rejects a non-owner and an unusable key", async function () {
-      await expect(zeto.connect(other).setClawbackAuthority(newKey()))
+      await expect(zeto.connect(other).addClawbackAuthority(newKey()))
         .to.be.revertedWithCustomError(zeto, "OwnableUnauthorizedAccount")
         .withArgs(other.address);
-      await expect(zeto.setClawbackAuthority([0n, 1n]))
+      await expect(zeto.addClawbackAuthority([0n, 1n]))
         .to.be.revertedWithCustomError(zeto, "InvalidBabyJubKey")
         .withArgs(0n, 1n);
 
-      // Neither attempt used up the single set.
+      // Neither attempt took an ID.
       const key = newKey();
-      await expect(zeto.setClawbackAuthority(key))
+      await expect(zeto.addClawbackAuthority(key))
         .to.emit(zeto, "ClawbackAuthorityUpdated")
         .withArgs(key, 1n);
     });
@@ -368,7 +371,7 @@ describe("ZetoFungibleClawbackNullifier", function () {
     }
 
     async function enableSeizure() {
-      await (await zeto.setClawbackAuthority(newKey())).wait();
+      await (await zeto.addClawbackAuthority(newKey())).wait();
       await (
         await zeto.setForcedTransferVerifier(forcedVerifier.target)
       ).wait();
@@ -401,7 +404,7 @@ describe("ZetoFungibleClawbackNullifier", function () {
     });
 
     it("reverts ForcedTransferVerifierNotSet until the verifier is set", async function () {
-      await (await zeto.setClawbackAuthority(newKey())).wait();
+      await (await zeto.addClawbackAuthority(newKey())).wait();
       const n = fresh();
       await expect(seize([n, 0n])).to.be.revertedWithCustomError(
         zeto,
@@ -433,7 +436,7 @@ describe("ZetoFungibleClawbackNullifier", function () {
         zeto.forcedTransfer(1n, [fresh(), 0n], "0x", "0x"),
       ).to.be.revertedWithCustomError(zeto, "ClawbackAuthorityNotSet");
 
-      await (await zeto.setClawbackAuthority(newKey())).wait();
+      await (await zeto.addClawbackAuthority(newKey())).wait();
       for (const keyId of [0n, 2n]) {
         await expect(zeto.forcedTransfer(keyId, [fresh(), 0n], "0x", "0x"))
           .to.be.revertedWithCustomError(zeto, "UnknownAuthorityKey")
@@ -542,7 +545,7 @@ describe("ZetoFungibleClawbackNullifier", function () {
       BigInt(await ethers.provider.getStorage(zeto.target, s));
 
     expect(await read(STORAGE_SLOT)).to.equal(0n);
-    await (await zeto.setClawbackAuthority(newKey())).wait();
+    await (await zeto.addClawbackAuthority(newKey())).wait();
     expect(await read(STORAGE_SLOT)).to.equal(1n);
 
     // The key set takes three slots (keys, ids, retired), so the spent
