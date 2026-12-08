@@ -63,7 +63,6 @@ describe("(factory upgradeable) Zeto based fungible token with anonymity without
         batchLockVerifier: "0xae92d5aD7583AD66E49A0c67BAd18F6ba52dDDc1",
         burnVerifier: "0xae92d5aD7583AD66E49A0c67BAd18F6ba52dDDc1",
         batchBurnVerifier: "0xae92d5aD7583AD66E49A0c67BAd18F6ba52dDDc1",
-        forcedTransferVerifier: "0x0000000000000000000000000000000000000000",
       },
     };
     await expect(
@@ -92,7 +91,6 @@ describe("(factory upgradeable) Zeto based fungible token with anonymity without
         batchLockVerifier: "0x0000000000000000000000000000000000000000",
         burnVerifier: "0x0000000000000000000000000000000000000000",
         batchBurnVerifier: "0x0000000000000000000000000000000000000000",
-        forcedTransferVerifier: "0x0000000000000000000000000000000000000000",
       },
     };
     await expect(
@@ -115,7 +113,6 @@ describe("(factory upgradeable) Zeto based fungible token with anonymity without
         batchLockVerifier: "0x0000000000000000000000000000000000000000",
         burnVerifier: "0x0000000000000000000000000000000000000000",
         batchBurnVerifier: "0x0000000000000000000000000000000000000000",
-        forcedTransferVerifier: "0x0000000000000000000000000000000000000000",
       },
     };
     await expect(
@@ -138,7 +135,6 @@ describe("(factory upgradeable) Zeto based fungible token with anonymity without
         batchLockVerifier: "0x0000000000000000000000000000000000000000",
         burnVerifier: "0x0000000000000000000000000000000000000000",
         batchBurnVerifier: "0x0000000000000000000000000000000000000000",
-        forcedTransferVerifier: "0x0000000000000000000000000000000000000000",
       },
     };
     await expect(
@@ -161,7 +157,6 @@ describe("(factory upgradeable) Zeto based fungible token with anonymity without
         batchLockVerifier: "0x0000000000000000000000000000000000000000",
         burnVerifier: "0x0000000000000000000000000000000000000000",
         batchBurnVerifier: "0x0000000000000000000000000000000000000000",
-        forcedTransferVerifier: "0x0000000000000000000000000000000000000000",
       },
     };
     const tx1 = await factory
@@ -196,7 +191,6 @@ describe("(factory upgradeable) Zeto based fungible token with anonymity without
         batchLockVerifier: "0x0000000000000000000000000000000000000000",
         burnVerifier: "0x0000000000000000000000000000000000000000",
         batchBurnVerifier: "0x0000000000000000000000000000000000000000",
-        forcedTransferVerifier: "0x0000000000000000000000000000000000000000",
       },
     };
     const tx1 = await factory
@@ -231,7 +225,6 @@ describe("(factory upgradeable) Zeto based fungible token with anonymity without
         batchLockVerifier: "0x0000000000000000000000000000000000000000",
         burnVerifier: "0x0000000000000000000000000000000000000000",
         batchBurnVerifier: "0x0000000000000000000000000000000000000000",
-        forcedTransferVerifier: "0x0000000000000000000000000000000000000000",
       },
     };
     const tx1 = await factory
@@ -266,7 +259,6 @@ describe("(factory upgradeable) Zeto based fungible token with anonymity without
         batchLockVerifier: "0x0000000000000000000000000000000000000000",
         burnVerifier: "0x0000000000000000000000000000000000000000",
         batchBurnVerifier: "0x0000000000000000000000000000000000000000",
-        forcedTransferVerifier: "0x0000000000000000000000000000000000000000",
       },
     };
     const tx1 = await factory
@@ -301,7 +293,6 @@ describe("(factory upgradeable) Zeto based fungible token with anonymity without
         batchLockVerifier: "0xae92d5aD7583AD66E49A0c67BAd18F6ba52dDDc1",
         burnVerifier: "0xae92d5aD7583AD66E49A0c67BAd18F6ba52dDDc1",
         batchBurnVerifier: "0xae92d5aD7583AD66E49A0c67BAd18F6ba52dDDc1",
-        forcedTransferVerifier: "0x0000000000000000000000000000000000000000",
       },
     };
     const tx1 = await factory
@@ -319,129 +310,6 @@ describe("(factory upgradeable) Zeto based fungible token with anonymity without
           await deployer.getAddress(),
         ),
     ).fulfilled;
-  });
-});
-
-describe("(factory upgradeable) Zeto based enforced fungible token", function () {
-  let deployer: Signer;
-
-  const ZERO = "0x0000000000000000000000000000000000000000";
-  const SET = "0xae92d5aD7583AD66E49A0c67BAd18F6ba52dDDc1";
-
-  // The verifier set an enforced variant needs: transfer, deposit, withdraw
-  // and forcedTransfer, and no batch verifiers, because the enforced circuits
-  // are non-batch. Every batch entry is left at zero on purpose — that is what
-  // distinguishes deployZetoEnforcedFungibleToken from deployZetoFungibleToken,
-  // which rejects the same set.
-  const enforcedVerifiers = (overrides: Record<string, string> = {}) => ({
-    verifier: SET,
-    batchVerifier: ZERO,
-    depositVerifier: SET,
-    withdrawVerifier: SET,
-    batchWithdrawVerifier: ZERO,
-    lockVerifier: ZERO,
-    batchLockVerifier: ZERO,
-    burnVerifier: ZERO,
-    batchBurnVerifier: ZERO,
-    forcedTransferVerifier: SET,
-    ...overrides,
-  });
-
-  before(async function () {
-    if (network.name !== "hardhat") {
-      this.timeout(120000);
-    }
-    [deployer] = await ethers.getSigners();
-  });
-
-  async function deployFactory() {
-    const Factory = await ethers.getContractFactory(
-      "ZetoTokenFactoryUpgradeable",
-    );
-    const proxy = await upgrades.deployProxy(Factory, [], {
-      kind: "uups",
-      initializer: "initialize",
-    });
-    await proxy.waitForDeployment();
-    return await ethers.getContractAt(
-      "ZetoTokenFactoryUpgradeable",
-      await proxy.getAddress(),
-    );
-  }
-
-  async function registerAndDeploy(verifiers: Record<string, string>) {
-    const factory = await deployFactory();
-    const tx = await factory.connect(deployer).registerImplementation("test", {
-      implementation: SET,
-      verifiers,
-    } as any);
-    await tx.wait();
-
-    return factory
-      .connect(deployer)
-      .deployZetoEnforcedFungibleToken(
-        "name",
-        "symbol",
-        "test",
-        await deployer.getAddress(),
-      );
-  }
-
-  it("attempting to deploy an enforced fungible token without a registered implementation should fail", async function () {
-    const factory = await deployFactory();
-
-    await expect(
-      factory
-        .connect(deployer)
-        .deployZetoEnforcedFungibleToken(
-          "name",
-          "symbol",
-          "unregistered",
-          await deployer.getAddress(),
-        ),
-    ).rejectedWith("Factory: failed to find implementation");
-  });
-
-  it("attempting to deploy an enforced fungible token that misses required depositVerifier should fail", async function () {
-    await expect(
-      registerAndDeploy(enforcedVerifiers({ depositVerifier: ZERO })),
-    ).rejectedWith("Factory: depositVerifier address is required");
-  });
-
-  it("attempting to deploy an enforced fungible token that misses required withdrawVerifier should fail", async function () {
-    await expect(
-      registerAndDeploy(enforcedVerifiers({ withdrawVerifier: ZERO })),
-    ).rejectedWith("Factory: withdrawVerifier address is required");
-  });
-
-  it("attempting to deploy an enforced fungible token that misses required forcedTransferVerifier should fail", async function () {
-    await expect(
-      registerAndDeploy(enforcedVerifiers({ forcedTransferVerifier: ZERO })),
-    ).rejectedWith("Factory: forcedTransferVerifier address is required");
-  });
-
-  it("attempting to deploy an enforced fungible token without batch verifiers should succeed", async function () {
-    await expect(registerAndDeploy(enforcedVerifiers())).fulfilled;
-  });
-
-  it("deployZetoFungibleToken rejects the verifier set the enforced entry point accepts", async function () {
-    const factory = await deployFactory();
-    const tx = await factory.connect(deployer).registerImplementation("test", {
-      implementation: SET,
-      verifiers: enforcedVerifiers(),
-    } as any);
-    await tx.wait();
-
-    await expect(
-      factory
-        .connect(deployer)
-        .deployZetoFungibleToken(
-          "name",
-          "symbol",
-          "test",
-          await deployer.getAddress(),
-        ),
-    ).rejectedWith("Factory: batchVerifier address is required");
   });
 });
 
@@ -465,7 +333,6 @@ describe("(factory upgradeable) Zeto based non-batch fungible token", function (
     batchLockVerifier: ZERO,
     burnVerifier: ZERO,
     batchBurnVerifier: ZERO,
-    forcedTransferVerifier: ZERO,
     ...overrides,
   });
 
@@ -536,7 +403,7 @@ describe("(factory upgradeable) Zeto based non-batch fungible token", function (
     ).rejectedWith("Factory: withdrawVerifier address is required");
   });
 
-  it("attempting to deploy a non-batch fungible token without batch or forcedTransfer verifiers should succeed", async function () {
+  it("attempting to deploy a non-batch fungible token without batch verifiers should succeed", async function () {
     const ZetoLockableLib = await ethers.getContractFactory("ZetoLockableLib");
     const zetoLockableLib = await ZetoLockableLib.deploy();
     await zetoLockableLib.waitForDeployment();

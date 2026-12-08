@@ -136,7 +136,6 @@ describe("Zeto based fungible token with anonymity without encryption or nullifi
         batchWithdrawVerifier: ZeroAddress,
         batchLockVerifier: ZeroAddress,
         batchBurnVerifier: ZeroAddress,
-        forcedTransferVerifier: ZeroAddress,
       }),
     ).to.be.revertedWithCustomError(impl, "InvalidInitialization");
   });
@@ -157,7 +156,6 @@ describe("Zeto based fungible token with anonymity without encryption or nullifi
         batchWithdrawVerifier: ZeroAddress,
         batchLockVerifier: ZeroAddress,
         batchBurnVerifier: ZeroAddress,
-        forcedTransferVerifier: ZeroAddress,
       }),
     ).to.be.revertedWithCustomError(impl, "InvalidInitialization");
   });
@@ -724,9 +722,9 @@ describe("Zeto based fungible token with anonymity without encryption or nullifi
             }
           })
           .filter((p) => p !== null) as ReadonlyArray<{
-            name: string;
-            args: any;
-          }>;
+          name: string;
+          args: any;
+        }>;
         const lockSpent = parsed.find((p) => p.name === "LockSpent");
         const zetoLockSpent = parsed.find((p) => p.name === "ZetoLockSpent");
         expect(lockSpent, "LockSpent event not emitted").to.not.be.undefined;
@@ -830,9 +828,9 @@ describe("Zeto based fungible token with anonymity without encryption or nullifi
             }
           })
           .filter((p) => p !== null) as ReadonlyArray<{
-            name: string;
-            args: any;
-          }>;
+          name: string;
+          args: any;
+        }>;
         const cancelled = parsed.find((p) => p.name === "LockCancelled");
         const zetoCancelled = parsed.find(
           (p) => p.name === "ZetoLockCancelled",

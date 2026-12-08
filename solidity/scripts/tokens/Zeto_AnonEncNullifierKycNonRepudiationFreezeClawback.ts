@@ -1,5 +1,5 @@
 import { ethers, ignition } from "hardhat";
-import zetoModule from "../../ignition/modules/zeto_anon_enc_nullifier_kyc_non_repudiation_enforced";
+import zetoModule from "../../ignition/modules/zeto_anon_enc_nullifier_kyc_non_repudiation_freeze_clawback";
 import {
   withZetoLockableLib,
   withNullifierStorageDeployer,
@@ -15,7 +15,6 @@ export async function deployDependencies() {
     withdrawVerifier,
     forcedTransferVerifier,
     codec,
-    transferFacet,
     smtLib,
     poseidon2,
     poseidon3,
@@ -25,8 +24,8 @@ export async function deployDependencies() {
   return {
     deployer,
     args: [
-      "Zeto Anon Enc Nullifier Kyc Non Repudiation Enforced",
-      "ZAENKNRE",
+      "Zeto Anon Enc Nullifier Kyc Non Repudiation Freeze Clawback",
+      "ZAENKNRFC",
       await deployer.getAddress(),
       {
         verifier: verifier.target,
@@ -39,17 +38,19 @@ export async function deployDependencies() {
         batchLockVerifier: "0x0000000000000000000000000000000000000000",
         burnVerifier: "0x0000000000000000000000000000000000000000",
         batchBurnVerifier: "0x0000000000000000000000000000000000000000",
-        forcedTransferVerifier: forcedTransferVerifier.target,
       },
     ],
-    codec: codec.target,
-    transferFacet: transferFacet.target,
-    libraries: withZetoLockableLib(
-      zetoLockableLib,
-      withNullifierStorageDeployer(
-        nullifierStorageDeployer,
-        smtLibraries({ smtLib, poseidon2, poseidon3 }),
+    // Registered after deployment through setForcedTransferVerifier.
+    forcedTransferVerifier: forcedTransferVerifier.target,
+    libraries: {
+      KycNonRepudiationFreezeClawbackCodec: codec.target,
+      ...withZetoLockableLib(
+        zetoLockableLib,
+        withNullifierStorageDeployer(
+          nullifierStorageDeployer,
+          smtLibraries({ smtLib, poseidon2, poseidon3 }),
+        ),
       ),
-    ),
+    },
   };
 }

@@ -44,7 +44,7 @@ const CIRCUIT_NAME = "withdraw_nullifier_kyc_enforced";
 // because witness[0] is the constant 1. The order is declared once in
 // test/lib/aenknre-signal-layout.js and checked there against the compiled
 // .sym, the generated verifier's _pubSignals arity and PI_LEN_* in
-// solidity/contracts/lib/aenknre_codec.sol.
+// solidity/contracts/lib/kyc_non_repudiation_freeze_clawback_codec.sol.
 const SIGNAL_NAMES = signalNames(CIRCUIT_NAME);
 
 const SMT_HEIGHT_UTXO = 32;

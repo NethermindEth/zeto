@@ -283,7 +283,6 @@ describe("NullifierStorage created through NullifierStorageDeployer", function (
           batchWithdrawVerifier: v,
           batchLockVerifier: v,
           batchBurnVerifier: v,
-          forcedTransferVerifier: v,
         },
       })
     ).wait();
