@@ -140,6 +140,7 @@ contract ZetoFungibleClawbackNullifierHarness is
     }
 
     function _constructForcedTransferPublicInputs(
+        uint256[2] memory,
         uint256[] memory outputs,
         bytes calldata proof
     )
@@ -164,6 +165,7 @@ contract ZetoFungibleClawbackNullifierHarness is
     }
 
     function _emitForcedTransferEvent(
+        uint256,
         uint256[] calldata outputs,
         bytes calldata proof,
         bytes calldata data

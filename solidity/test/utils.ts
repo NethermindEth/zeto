@@ -534,14 +534,14 @@ export const complianceProof = (smt: Merkletree, pubKey: BigInt[]) =>
 
 export const utxoProof = (smt: Merkletree, hash: BigInt) => smtProof(smt, hash);
 
-// The clawback key each input slot commits to: the authority's key for a live
+// The clawback key each input slot commits to: its authority's key for a live
 // note, and (0, 0) for a disabled slot, which the circuits pad in-circuit.
 function inputClawbackPublicKeys(
   inputCommitments: BigInt[],
-  clawbackAuthority: User,
+  inputAuthorities: User[],
 ) {
-  return inputCommitments.map((c) =>
-    c === 0n ? [0n, 0n] : clawbackAuthority.babyJubPublicKey,
+  return inputCommitments.map((c, i) =>
+    c === 0n ? [0n, 0n] : inputAuthorities[i].babyJubPublicKey,
   );
 }
 
@@ -586,6 +586,9 @@ export async function proveTransfer(
   arbiter: User,
   clawbackAuthority: User,
   ephKp: Keypair,
+  // The authority each input note binds. Defaults to `clawbackAuthority`,
+  // which every output binds.
+  inputAuthorities: User[] = inputs.map(() => clawbackAuthority),
 ): Promise<ProveResult> {
   const inputCommitments = inputs.map((u) => u.hash);
   const nullifiers = inputs.map((u) =>
@@ -593,12 +596,12 @@ export async function proveTransfer(
       ? ({ hash: 0n, value: 0, salt: 0n } as UTXO)
       : newNullifier(u, sender),
   );
-  const clawbackNullifiers = inputCommitments.map((c) =>
+  const clawbackNullifiers = inputCommitments.map((c, i) =>
     c === 0n
       ? (0n as BigInt)
       : computeClawbackNullifier(
           sender.babyJubPrivateKey,
-          clawbackAuthority.babyJubPublicKey,
+          inputAuthorities[i].babyJubPublicKey,
           c,
         ),
   );
@@ -625,7 +628,7 @@ export async function proveTransfer(
       inputSalts: inputs.map((u) => u.salt || 0n),
       inputClawbackPublicKeys: inputClawbackPublicKeys(
         inputCommitments,
-        clawbackAuthority,
+        inputAuthorities,
       ),
       inputOwnerPrivateKey: sender.formattedPrivateKey,
       utxosRoot: utxoProofs[0].root,
@@ -727,13 +730,16 @@ export async function proveWithdraw(
   // signal, so a proof is only usable by the account that submits as this
   // recipient. Defaults to the sender, who is the usual withdrawer.
   recipient?: string,
+  // The authority each input note binds. Defaults to `clawbackAuthority`,
+  // which the change note binds.
+  inputAuthorities: User[] = inputs.map(() => clawbackAuthority),
 ): Promise<ProveResult> {
   const inputCommitments = inputs.map((u) => u.hash);
   const ownerNullifiers = inputs.map((u) => newNullifier(u, sender).hash);
-  const clawbackNullifiers = inputCommitments.map((c) =>
+  const clawbackNullifiers = inputCommitments.map((c, i) =>
     computeClawbackNullifier(
       sender.babyJubPrivateKey,
-      clawbackAuthority.babyJubPublicKey,
+      inputAuthorities[i].babyJubPublicKey,
       c,
     ),
   );
@@ -770,7 +776,7 @@ export async function proveWithdraw(
       inputSalts: inputs.map((u) => u.salt || 0n),
       inputClawbackPublicKeys: inputClawbackPublicKeys(
         inputCommitments,
-        clawbackAuthority,
+        inputAuthorities,
       ),
       inputOwnerPrivateKey: sender.formattedPrivateKey,
       utxosMerkleProof: utxoProofs.map((p) => p.siblings),

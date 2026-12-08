@@ -29,6 +29,7 @@ import { expect } from "chai";
 import {
   poseidonDecrypt,
   Poseidon,
+  newClawbackUTXO as newClawbackNote,
   newEncryptionNonce,
   kycHash,
 } from "zeto-js";
@@ -67,8 +68,8 @@ import { deployDependencies } from "../scripts/tokens/Zeto_AnonEncNullifierKycNo
 // ── constants ──
 
 const TOKEN = "Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback";
-// The ID the clawback authority key is registered under. The key is set once,
-// so it is the only ID a seizure can name.
+// The ID the shared token's clawback authority key is registered under. The
+// shared token never rotates it, so it is the only ID a seizure can name.
 const CLAWBACK_KEY_ID = 1n;
 // The ID the shared token's arbiter key is registered under. A throwaway key
 // takes ID 1 first, so an event that swaps the two key IDs fails its check.
@@ -321,7 +322,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
     await (
       await zeto
         .connect(deployer)
-        .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
+        .addClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
     ).wait();
     await (await zeto.connect(deployer).setArbiter(genKeypair().pubKey)).wait();
     await (
@@ -487,7 +488,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       await (
         await token
           .connect(d)
-          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
+          .addClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
       ).wait();
       for (const call of everyProofPath(token)) {
         await expect(call()).to.be.revertedWithCustomError(
@@ -521,7 +522,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       await (
         await token
           .connect(d)
-          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
+          .addClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
       ).wait();
       await expect(everyProofPath(token)[0]())
         .to.be.revertedWithCustomError(token, "InvalidProofFieldArity")
@@ -534,7 +535,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       await (
         await token
           .connect(d)
-          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
+          .addClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
       ).wait();
       await (
         await token.connect(d).setArbiter(Arbiter.babyJubPublicKey)
@@ -589,21 +590,21 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       );
     });
 
-    it("setClawbackAuthority registers the key once", async function () {
+    it("addClawbackAuthority registers the first key under ID 1", async function () {
       const { d, token } = await freshToken();
+      expect(await token.getCurrentClawbackKeyId()).to.equal(0);
+      expect(await token.getCurrentClawbackAuthority()).to.deep.equal([0n, 0n]);
       await expect(
         token
           .connect(d)
-          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+          .addClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
       )
         .to.emit(token, "ClawbackAuthorityUpdated")
         .withArgs(ClawbackAuthority.babyJubPublicKey, CLAWBACK_KEY_ID);
-
-      await expect(
-        token
-          .connect(d)
-          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
-      ).to.be.revertedWithCustomError(token, "ClawbackAuthorityAlreadySet");
+      expect(await token.getCurrentClawbackKeyId()).to.equal(CLAWBACK_KEY_ID);
+      expect(await token.getCurrentClawbackAuthority()).to.deep.equal(
+        ClawbackAuthority.babyJubPublicKey,
+      );
     });
 
     it("setArbiter rotates key and increments keyId", async function () {
@@ -664,32 +665,32 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       ["y at the field bound", [1n, FIELD]],
     ];
 
-    it("setClawbackAuthority rejects an unusable key and stays configurable", async function () {
-      // A fresh token, so the shared fixture's set-once key is untouched.
+    it("addClawbackAuthority rejects an unusable key without taking an ID", async function () {
+      // A fresh token, so the shared fixture's key is untouched.
       const { deployer: d, zeto: fresh } = await deployZeto(TOKEN);
 
-      // setClawbackAuthority is set-once, so a key off the curve would latch
-      // and leave every proof path permanently unusable.
-      await expect(fresh.connect(d).setClawbackAuthority([0n, 1n]))
+      // A key off the curve would become current and leave every proof path
+      // unusable until the next rotation.
+      await expect(fresh.connect(d).addClawbackAuthority([0n, 1n]))
         .to.be.revertedWithCustomError(fresh, "InvalidBabyJubKey")
         .withArgs(0n, 1n);
 
-      // The set-once slot was not consumed, so the real key still lands
-      // under the first ID.
+      // The rejected key took no ID, so the real key still lands under the
+      // first ID.
       await expect(
         fresh
           .connect(d)
-          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+          .addClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
       )
         .to.emit(fresh, "ClawbackAuthorityUpdated")
         .withArgs(ClawbackAuthority.babyJubPublicKey, CLAWBACK_KEY_ID);
     });
 
-    it("setClawbackAuthority rejects every unusable key shape", async function () {
+    it("addClawbackAuthority rejects every unusable key shape", async function () {
       const { deployer: d, zeto: fresh } = await deployZeto(TOKEN);
       for (const [label, key] of BAD_KEYS) {
         await expect(
-          fresh.connect(d).setClawbackAuthority(key),
+          fresh.connect(d).addClawbackAuthority(key),
           label,
         ).to.be.revertedWithCustomError(fresh, "InvalidBabyJubKey");
       }
@@ -719,7 +720,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       await expect(
         fresh
           .connect(d)
-          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+          .addClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
       )
         .to.emit(fresh, "ClawbackAuthorityUpdated")
         .withArgs(ClawbackAuthority.babyJubPublicKey, CLAWBACK_KEY_ID);
@@ -739,7 +740,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       // Positive control: the same lookup does find the token's own setters.
       expect(named("function")).to.include.members([
         "setArbiter",
-        "setClawbackAuthority",
+        "addClawbackAuthority",
         "setForcedTransferVerifier",
       ]);
       expect(named("event")).to.include.members([
@@ -778,7 +779,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         () =>
           token
             .connect(stranger)
-            .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
+            .addClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
         () => token.connect(stranger).setArbiter(Arbiter.babyJubPublicKey),
         () =>
           token
@@ -792,11 +793,13 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
           .withArgs(strangerAddr);
       }
 
-      // None of the one-shot slots was consumed by the refused calls.
+      // The refused calls registered no key and left the one-shot verifier
+      // slot free.
+      expect(await token.clawbackAuthorityCount()).to.equal(0);
       await (
         await token
           .connect(d)
-          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
+          .addClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
       ).wait();
       await (
         await token.connect(d).setForcedTransferVerifier(forcedTransferVerifier)
@@ -1467,7 +1470,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
     await (
       await token
         .connect(owner)
-        .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
+        .addClawbackAuthority(ClawbackAuthority.babyJubPublicKey)
     ).wait();
     await (
       await token.connect(owner).setArbiter(Arbiter.babyJubPublicKey)
@@ -3471,11 +3474,10 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       for (const n of spent.clawback) {
         expect(await token.clawbackNullifierSpent(n)).to.be.true;
       }
-      await expect(
-        token
-          .connect(owner)
-          .setClawbackAuthority(ClawbackAuthority.babyJubPublicKey),
-      ).to.be.revertedWithCustomError(token, "ClawbackAuthorityAlreadySet");
+      expect(await token.clawbackAuthorityCount()).to.equal(1);
+      expect(await token.getClawbackAuthority(CLAWBACK_KEY_ID)).to.deep.equal(
+        ClawbackAuthority.babyJubPublicKey,
+      );
       await expect(token.connect(owner).setERC20(erc20.target))
         .to.be.revertedWithCustomError(token, "ERC20AlreadySet")
         .withArgs(erc20.target);
@@ -3517,6 +3519,566 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         .true;
     });
   });
+  // ── clawback authority rotation ──
+
+  describe("clawback authority rotation", function () {
+    // A rotation changes the key every later note binds, so this block runs
+    // against a token of its own. Its cases run in order: the first acts
+    // under the first key, the second rotates, and each later case uses the
+    // notes and nullifiers the first left behind.
+    const NEW_CLAWBACK_KEY_ID = 2n;
+    // The arbiter rotates twice, so an event that swaps the arbiter and
+    // clawback key IDs fails its check.
+    const NEW_ARBITER_KEY_ID = 3n;
+
+    let owner: Signer;
+    let token: any;
+    let smt: Merkletree;
+    let NewClawbackAuthority: User;
+    let NewArbiter: User;
+    let spentByAlice: UTXO[];
+    let aliceSpend: ProveResult;
+    let seizedByFirstKey: UTXO[];
+    let firstKeySeizure: ProveResult;
+    let staleInput: UTXO;
+    let staleTransfer: ProveResult;
+    let deposited: UTXO[];
+
+    before(async function () {
+      this.timeout(600000);
+      ({ owner, token, smt } = await deployTokenBackedBy(
+        erc20.target,
+        "clawback-rotation",
+      ));
+      const signers = await ethers.getSigners();
+      NewClawbackAuthority = await newUser(signers[7]);
+      NewArbiter = await newUser(signers[9]);
+    });
+
+    function transfer(tp: ProveResult) {
+      return token.connect(Alice.signer).transfer(
+        tp.nullifiers!.filter((n) => n !== 0n),
+        tp.outputCommitments,
+        encodeTransferProof(
+          tp.utxosRoot!,
+          tp.clawbackNullifiers,
+          tp.encryptionNonce,
+          tp.ecdhPublicKey,
+          tp.encRecv!,
+          tp.encArb!,
+          tp.encClawback,
+          tp.encodedProof,
+        ),
+        "0x",
+      );
+    }
+
+    function seize(clawbackKeyId: bigint, fp: ProveResult) {
+      return token
+        .connect(owner)
+        .forcedTransfer(
+          clawbackKeyId,
+          fp.outputCommitments,
+          encodeForcedTransferProof(
+            fp.clawbackNullifiers,
+            fp.utxosRoot!,
+            fp.enabledInputs!,
+            fp.encryptionNonce,
+            fp.ecdhPublicKey,
+            fp.encRecv!,
+            fp.encArb!,
+            fp.encClawback,
+            fp.encodedProof,
+          ),
+          "0x",
+        );
+    }
+
+    async function setCompliance(comp: Merkletree) {
+      const root = (await complianceProof(comp, Alice.babyJubPublicKey)).root;
+      await (await token.connect(owner).setComplianceRoot(root, "0x")).wait();
+    }
+
+    /**
+     * Recovers output `slot` of an operation event as its owner's wallet
+     * does, from the event alone: decrypts the receiver ciphertext with the
+     * event's ephemeral key, then recomputes the commitment under the key that
+     * `clawbackKeyId` names.
+     */
+    async function commitmentFromEvent(
+      ev: any,
+      slot: number,
+      owner: User,
+      clawbackKeyId: bigint,
+    ) {
+      const [value, salt] = poseidonDecrypt(
+        toBigInts(ev.args.encryptedValuesForReceiver).slice(
+          4 * slot,
+          4 * slot + 4,
+        ),
+        genEcdhSharedKey(
+          owner.babyJubPrivateKey,
+          toBigInts(ev.args.ecdhPublicKey),
+        ),
+        ev.args.encryptionNonce,
+        2,
+      );
+      return newClawbackNote(
+        value,
+        owner.babyJubPublicKey,
+        [...(await token.getClawbackAuthority(clawbackKeyId))],
+        salt,
+      ).hash;
+    }
+
+    it("setup: under the first key, Alice spends one pair of notes and the first key seizes another", async function () {
+      this.timeout(600000);
+      spentByAlice = [
+        newClawbackUTXO(30, Alice, ClawbackAuthority),
+        newClawbackUTXO(70, Alice, ClawbackAuthority),
+      ];
+      seizedByFirstKey = [
+        newClawbackUTXO(40, Alice, ClawbackAuthority),
+        newClawbackUTXO(60, Alice, ClawbackAuthority),
+      ];
+      staleInput = newClawbackUTXO(50, Alice, ClawbackAuthority);
+      await mintInto(token, owner, [smt], spentByAlice);
+      await mintInto(token, owner, [smt], seizedByFirstKey);
+      await mintInto(token, owner, [smt], [staleInput]);
+
+      const toBob = [
+        newClawbackUTXO(30, Bob, ClawbackAuthority),
+        newClawbackUTXO(70, Bob, ClawbackAuthority),
+      ];
+      aliceSpend = await proveTransfer(
+        Alice,
+        spentByAlice,
+        toBob,
+        [Bob, Bob],
+        smt,
+        smtKyc,
+        smtCompAllActive,
+        Arbiter,
+        ClawbackAuthority,
+        genKeypair(),
+      );
+      await (await transfer(aliceSpend)).wait();
+      await trackUtxos([smt], ...toBob);
+
+      await setCompliance(smtCompAliceFrozen);
+      const toCharlie = newClawbackUTXO(100, Charlie, ClawbackAuthority);
+      firstKeySeizure = await proveForcedTransfer(
+        Alice,
+        seizedByFirstKey,
+        [toCharlie, ZERO_UTXO],
+        [Charlie, Charlie],
+        smt,
+        smtKyc,
+        smtCompAliceFrozen,
+        Arbiter,
+        ClawbackAuthority,
+        genKeypair(),
+      );
+      await (await seize(CLAWBACK_KEY_ID, firstKeySeizure)).wait();
+      await trackUtxos([smt], toCharlie);
+      await setCompliance(smtCompAllActive);
+
+      // Built now and submitted after the rotation. It seals to the arbiter
+      // in force at submission, so the clawback key its outputs bind is the
+      // only stale input.
+      staleTransfer = await proveTransfer(
+        Alice,
+        [staleInput, ZERO_UTXO],
+        [
+          newClawbackUTXO(20, Bob, ClawbackAuthority),
+          newClawbackUTXO(30, Alice, ClawbackAuthority),
+        ],
+        [Bob, Alice],
+        smt,
+        smtKyc,
+        smtCompAllActive,
+        NewArbiter,
+        ClawbackAuthority,
+        genKeypair(),
+      );
+    });
+
+    it("addClawbackAuthority makes the new key current and keeps the first key resolvable", async function () {
+      await expect(
+        token
+          .connect(owner)
+          .addClawbackAuthority(NewClawbackAuthority.babyJubPublicKey),
+      )
+        .to.emit(token, "ClawbackAuthorityUpdated")
+        .withArgs(NewClawbackAuthority.babyJubPublicKey, NEW_CLAWBACK_KEY_ID);
+
+      expect(await token.getCurrentClawbackKeyId()).to.equal(
+        NEW_CLAWBACK_KEY_ID,
+      );
+      expect(await token.getCurrentClawbackAuthority()).to.deep.equal(
+        NewClawbackAuthority.babyJubPublicKey,
+      );
+      expect(await token.clawbackAuthorityCount()).to.equal(2);
+      expect(await token.getClawbackAuthority(CLAWBACK_KEY_ID)).to.deep.equal(
+        ClawbackAuthority.babyJubPublicKey,
+      );
+      expect(
+        await token.getClawbackAuthorityKeyId(
+          ClawbackAuthority.babyJubPublicKey,
+        ),
+      ).to.equal(CLAWBACK_KEY_ID);
+      expect(
+        await token.getClawbackAuthorityKeyId(
+          NewClawbackAuthority.babyJubPublicKey,
+        ),
+      ).to.equal(NEW_CLAWBACK_KEY_ID);
+      expect(
+        await token.getClawbackAuthorityKeyId(Arbiter.babyJubPublicKey),
+      ).to.equal(0);
+
+      // Key ID 0 and an ID past the last one name no key, for the lookup and
+      // for a seizure alike.
+      for (const keyId of [0n, NEW_CLAWBACK_KEY_ID + 1n]) {
+        await expect(token.getClawbackAuthority(keyId))
+          .to.be.revertedWithCustomError(token, "UnknownAuthorityKey")
+          .withArgs(keyId);
+        await expect(
+          token.connect(owner).forcedTransfer(keyId, [1n], "0x", "0x"),
+        )
+          .to.be.revertedWithCustomError(token, "UnknownAuthorityKey")
+          .withArgs(keyId);
+      }
+
+      // Neither key can be registered again, and the refusal changes nothing.
+      for (const [key, keyId] of [
+        [ClawbackAuthority.babyJubPublicKey, CLAWBACK_KEY_ID],
+        [NewClawbackAuthority.babyJubPublicKey, NEW_CLAWBACK_KEY_ID],
+      ] as const) {
+        await expect(token.connect(owner).addClawbackAuthority(key))
+          .to.be.revertedWithCustomError(token, "AuthorityKeyAlreadyRegistered")
+          .withArgs(keyId);
+      }
+      expect(await token.getCurrentClawbackKeyId()).to.equal(
+        NEW_CLAWBACK_KEY_ID,
+      );
+      expect(await token.clawbackAuthorityCount()).to.equal(2);
+
+      await (await token.connect(owner).setArbiter(genKeypair().pubKey)).wait();
+      await expect(token.connect(owner).setArbiter(NewArbiter.babyJubPublicKey))
+        .to.emit(token, "ArbiterUpdated")
+        .withArgs(NewArbiter.babyJubPublicKey, NEW_ARBITER_KEY_ID);
+    });
+
+    it("Alice cannot spend a note the first key seized, under either key", async function () {
+      this.timeout(600000);
+      const outputs = [
+        newClawbackUTXO(40, Bob, NewClawbackAuthority),
+        newClawbackUTXO(60, Bob, NewClawbackAuthority),
+      ];
+      const prove = (inputAuthority: User) =>
+        proveTransfer(
+          Alice,
+          seizedByFirstKey,
+          outputs,
+          [Bob, Bob],
+          smt,
+          smtKyc,
+          smtCompAllActive,
+          NewArbiter,
+          NewClawbackAuthority,
+          genKeypair(),
+          [inputAuthority, inputAuthority],
+        );
+
+      // Under the key the notes bind, she derives the clawback nullifiers
+      // the seizure recorded.
+      const tp = await prove(ClawbackAuthority);
+      expect(tp.clawbackNullifiers).to.deep.equal(
+        firstKeySeizure.clawbackNullifiers,
+      );
+      await expect(transfer(tp))
+        .to.be.revertedWithCustomError(token, "ClawbackNullifierAlreadySpent")
+        .withArgs(firstKeySeizure.clawbackNullifiers[0]);
+
+      // The new key would derive fresh ones, but the commitments bind the
+      // first key, so no proof opens them under the new one.
+      await expectCircuitReject(() => prove(NewClawbackAuthority));
+    });
+
+    it("neither key can seize a note Alice spent under the first key", async function () {
+      this.timeout(600000);
+      await setCompliance(smtCompAliceFrozen);
+      const outputs = [
+        newClawbackUTXO(100, Charlie, NewClawbackAuthority),
+        ZERO_UTXO,
+      ];
+      const prove = (seizer: User) =>
+        proveForcedTransfer(
+          Alice,
+          spentByAlice,
+          outputs,
+          [Charlie, Charlie],
+          smt,
+          smtKyc,
+          smtCompAliceFrozen,
+          NewArbiter,
+          seizer,
+          genKeypair(),
+          NewClawbackAuthority,
+        );
+
+      // The new key cannot open notes that bind the first key.
+      await expectCircuitReject(() => prove(NewClawbackAuthority));
+
+      // The first key derives the clawback nullifiers Alice's spend recorded.
+      const fp = await prove(ClawbackAuthority);
+      expect(fp.clawbackNullifiers).to.deep.equal(
+        aliceSpend.clawbackNullifiers,
+      );
+      await expect(seize(CLAWBACK_KEY_ID, fp))
+        .to.be.revertedWithCustomError(token, "ClawbackNullifierAlreadySpent")
+        .withArgs(aliceSpend.clawbackNullifiers[0]);
+    });
+
+    it("the first key seizes a note it binds, and every new note binds the new key", async function () {
+      this.timeout(600000);
+      await setCompliance(smtCompAliceFrozen);
+      const seized = [
+        newClawbackUTXO(60, Alice, ClawbackAuthority),
+        newClawbackUTXO(40, Alice, ClawbackAuthority),
+      ];
+      await mintInto(token, owner, [smt], seized);
+      const toBob = newClawbackUTXO(70, Bob, NewClawbackAuthority);
+      const changeBack = newClawbackUTXO(30, Alice, NewClawbackAuthority);
+      const ephKp = genKeypair();
+      const fp = await proveForcedTransfer(
+        Alice,
+        seized,
+        [toBob, changeBack],
+        [Bob, Alice],
+        smt,
+        smtKyc,
+        smtCompAliceFrozen,
+        NewArbiter,
+        ClawbackAuthority,
+        ephKp,
+        NewClawbackAuthority,
+      );
+
+      // The token injects the key the call names as the seizure key, so the
+      // same proof under the new key's ID fails verification.
+      await expect(
+        seize(NEW_CLAWBACK_KEY_ID, fp),
+      ).to.be.revertedWithCustomError(token, "InvalidProof");
+      expect(await token.clawbackNullifierSpent(fp.clawbackNullifiers[0])).to.be
+        .false;
+
+      const result = await (await seize(CLAWBACK_KEY_ID, fp)).wait();
+      await trackUtxos([smt], toBob, changeBack);
+      for (const n of fp.clawbackNullifiers) {
+        expect(await token.clawbackNullifierSpent(n)).to.be.true;
+      }
+
+      const ev = findEvent(token, result!, "UTXOForcedTransferFreezeClawback");
+      expect(ev!.args.arbiterKeyId).to.equal(NEW_ARBITER_KEY_ID);
+      expect(ev!.args.seizureClawbackKeyId).to.equal(CLAWBACK_KEY_ID);
+      expect(ev!.args.outputClawbackKeyId).to.equal(NEW_CLAWBACK_KEY_ID);
+      expect(ev!.args.outputs).to.deep.equal([toBob.hash, changeBack.hash]);
+      const outputKeyId = ev!.args.outputClawbackKeyId;
+      expect(await commitmentFromEvent(ev, 0, Bob, outputKeyId)).to.equal(
+        toBob.hash,
+      );
+      expect(await commitmentFromEvent(ev, 1, Alice, outputKeyId)).to.equal(
+        changeBack.hash,
+      );
+
+      // The transaction secrets are sealed to the new key, not the seizing one.
+      const ecdh = toBigInts(ev!.args.ecdhPublicKey);
+      const cbPlain = decryptAuthority(
+        ev!.args.encryptedValuesForClawbackAuthority,
+        NewClawbackAuthority.babyJubPrivateKey,
+        ecdh,
+        ev!.args.encryptionNonce,
+      );
+      expect(cbPlain).to.deep.equal(
+        decryptAuthority(
+          ev!.args.encryptedValuesForArbiter,
+          NewArbiter.babyJubPrivateKey,
+          ecdh,
+          ev!.args.encryptionNonce,
+        ),
+      );
+      expect(cbPlain.slice(0, 2)).to.deep.equal(Alice.babyJubPublicKey);
+    });
+
+    it("a deposit binds the new key, and its event alone recovers the notes", async function () {
+      this.timeout(600000);
+      await setCompliance(smtCompAllActive);
+      deposited = [
+        newClawbackUTXO(60, Alice, NewClawbackAuthority),
+        newClawbackUTXO(40, Alice, NewClawbackAuthority),
+      ];
+      await (await erc20.connect(deployer).mint(Alice.ethAddress, 100)).wait();
+      await (
+        await erc20.connect(Alice.signer).approve(token.target, 100)
+      ).wait();
+      const dp = await proveDeposit(
+        deposited,
+        [Alice, Alice],
+        smtKyc,
+        smtCompAllActive,
+        NewArbiter,
+        NewClawbackAuthority,
+        genKeypair(),
+      );
+      const result = await (
+        await token
+          .connect(Alice.signer)
+          .deposit(
+            100,
+            dp.outputCommitments,
+            encodeDepositProof(
+              dp.encryptionNonce,
+              dp.ecdhPublicKey,
+              dp.encRecv!,
+              dp.encArb!,
+              dp.encClawback,
+              dp.encodedProof,
+            ),
+            "0x",
+          )
+      ).wait();
+      await trackUtxos([smt], ...deposited);
+
+      const ev = findEvent(token, result!, "UTXODepositFreezeClawback");
+      expect(ev!.args.arbiterKeyId).to.equal(NEW_ARBITER_KEY_ID);
+      expect(ev!.args.clawbackKeyId).to.equal(NEW_CLAWBACK_KEY_ID);
+      for (const [i, note] of deposited.entries()) {
+        expect(
+          await commitmentFromEvent(ev, i, Alice, ev!.args.clawbackKeyId),
+        ).to.equal(note.hash);
+      }
+    });
+
+    it("a proof built before the rotation is refused, and a spend of notes under both keys succeeds", async function () {
+      this.timeout(600000);
+      await setCompliance(smtCompAllActive);
+      // Its new notes bind the first key, which the token no longer injects.
+      await expect(transfer(staleTransfer)).to.be.revertedWithCustomError(
+        token,
+        "InvalidProof",
+      );
+      expect(
+        await token.clawbackNullifierSpent(staleTransfer.clawbackNullifiers[0]),
+      ).to.be.false;
+
+      const toBob = newClawbackUTXO(80, Bob, NewClawbackAuthority);
+      const change = newClawbackUTXO(30, Alice, NewClawbackAuthority);
+      const tp = await proveTransfer(
+        Alice,
+        [staleInput, deposited[0]],
+        [toBob, change],
+        [Bob, Alice],
+        smt,
+        smtKyc,
+        smtCompAllActive,
+        NewArbiter,
+        NewClawbackAuthority,
+        genKeypair(),
+        [ClawbackAuthority, NewClawbackAuthority],
+      );
+      // Each input derives its clawback nullifier under the key it binds.
+      expect(tp.clawbackNullifiers[0]).to.equal(
+        staleTransfer.clawbackNullifiers[0],
+      );
+      const result = await (await transfer(tp)).wait();
+      await trackUtxos([smt], toBob, change);
+      for (const n of tp.clawbackNullifiers) {
+        expect(await token.clawbackNullifierSpent(n)).to.be.true;
+      }
+
+      const ev = findEvent(token, result!, "UTXOTransferFreezeClawback");
+      expect(ev!.args.arbiterKeyId).to.equal(NEW_ARBITER_KEY_ID);
+      expect(ev!.args.clawbackKeyId).to.equal(NEW_CLAWBACK_KEY_ID);
+      expect(
+        await commitmentFromEvent(ev, 0, Bob, ev!.args.clawbackKeyId),
+      ).to.equal(toBob.hash);
+      expect(
+        await commitmentFromEvent(ev, 1, Alice, ev!.args.clawbackKeyId),
+      ).to.equal(change.hash);
+    });
+
+    it("a withdrawal spends notes under both keys, and its event alone recovers the change", async function () {
+      this.timeout(600000);
+      await setCompliance(smtCompAllActive);
+      const firstKeyNote = newClawbackUTXO(20, Alice, ClawbackAuthority);
+      await mintInto(token, owner, [smt], [firstKeyNote]);
+      const change = newClawbackUTXO(10, Alice, NewClawbackAuthority);
+      const balanceBefore = await erc20.balanceOf(Alice.ethAddress);
+      const wp = await proveWithdraw(
+        Alice,
+        [firstKeyNote, deposited[1]],
+        change,
+        50,
+        smt,
+        smtKyc,
+        smtCompAllActive,
+        NewArbiter,
+        NewClawbackAuthority,
+        genKeypair(),
+        undefined,
+        [ClawbackAuthority, NewClawbackAuthority],
+      );
+      const result = await (
+        await token
+          .connect(Alice.signer)
+          .withdraw(
+            50,
+            wp.ownerNullifiers!,
+            wp.changeCommitment,
+            encodeWithdrawProof(
+              wp.utxosRoot!,
+              wp.clawbackNullifiers,
+              wp.encryptionNonce,
+              wp.ecdhPublicKey,
+              wp.encArb!,
+              wp.encClawback,
+              wp.encodedProof,
+            ),
+            "0x",
+          )
+      ).wait();
+      await trackUtxos([smt], change);
+      expect(await erc20.balanceOf(Alice.ethAddress)).to.equal(
+        balanceBefore + 50n,
+      );
+      for (const n of wp.clawbackNullifiers) {
+        expect(await token.clawbackNullifierSpent(n)).to.be.true;
+      }
+
+      // A withdrawal publishes no receiver ciphertext, so the clawback
+      // authority recovers the change from its own copy.
+      const ev = findEvent(token, result!, "UTXOWithdrawFreezeClawback");
+      expect(ev!.args.arbiterKeyId).to.equal(NEW_ARBITER_KEY_ID);
+      expect(ev!.args.clawbackKeyId).to.equal(NEW_CLAWBACK_KEY_ID);
+      const p = decryptAuthority(
+        ev!.args.encryptedValuesForClawbackAuthority,
+        NewClawbackAuthority.babyJubPrivateKey,
+        toBigInts(ev!.args.ecdhPublicKey),
+        ev!.args.encryptionNonce,
+      );
+      expect(
+        newClawbackNote(
+          p[10],
+          [p[0], p[1]],
+          [...(await token.getClawbackAuthority(ev!.args.clawbackKeyId))],
+          p[11],
+        ).hash,
+      ).to.equal(ev!.args.output);
+      expect(ev!.args.output).to.equal(change.hash);
+    });
+  });
+
   // ── deposit collateral conservation ──
 
   describe("deposit collateral", function () {

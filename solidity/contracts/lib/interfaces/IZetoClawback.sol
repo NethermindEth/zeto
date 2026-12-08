@@ -21,9 +21,6 @@ import {IGroth16Verifier} from "./IZetoVerifier.sol";
 ///   the owner and the clawback authority can derive. A note is spent once
 ///   either is recorded.
 interface IZetoClawback {
-    /// @dev Thrown by {setClawbackAuthority} once a clawback authority is set.
-    error ClawbackAuthorityAlreadySet();
-
     /// @dev Thrown by {setForcedTransferVerifier} for the zero address.
     error ZeroVerifierAddress();
 
@@ -55,13 +52,45 @@ interface IZetoClawback {
     /// @param verifier The forced-transfer Groth16 verifier.
     event ForcedTransferVerifierSet(address indexed verifier);
 
-    /// @dev Registers `newKey` as the clawback authority key. Can be called
-    ///   once. Reverts with `InvalidBabyJubKey` for a key no proof could use,
-    ///   and with {ClawbackAuthorityAlreadySet} on any later call.
+    /// @dev Registers `newKey` as the current clawback authority key. Every
+    ///   note created after this call binds `newKey`, and a note bound to an
+    ///   earlier key stays spendable by its owner and seizable under that
+    ///   key's ID. Reverts with `InvalidBabyJubKey` for a key no proof could
+    ///   use, and with `AuthorityKeyAlreadyRegistered` for a key registered
+    ///   before, current or not.
     ///
     ///   Emits a {ClawbackAuthorityUpdated} event.
     /// @param newKey The clawback authority BabyJubJub public key.
-    function setClawbackAuthority(uint256[2] memory newKey) external;
+    function addClawbackAuthority(uint256[2] memory newKey) external;
+
+    /// @dev Returns the current clawback authority key, or the zero key when
+    ///   none is registered.
+    function getCurrentClawbackAuthority()
+        external
+        view
+        returns (uint256[2] memory);
+
+    /// @dev Returns the ID of the current clawback authority key, or 0 when
+    ///   none is registered.
+    function getCurrentClawbackKeyId() external view returns (uint256);
+
+    /// @dev Returns the clawback authority key registered under `keyId`.
+    ///   Reverts with `UnknownAuthorityKey` for ID 0 or an ID never assigned.
+    /// @param keyId The ID an event or an earlier {ClawbackAuthorityUpdated}
+    ///   carried.
+    function getClawbackAuthority(
+        uint256 keyId
+    ) external view returns (uint256[2] memory);
+
+    /// @dev Returns the ID `key` is registered under, or 0 when it was never
+    ///   registered.
+    /// @param key The clawback authority BabyJubJub public key.
+    function getClawbackAuthorityKeyId(
+        uint256[2] memory key
+    ) external view returns (uint256);
+
+    /// @dev Returns the number of clawback authority keys ever registered.
+    function clawbackAuthorityCount() external view returns (uint256);
 
     /// @dev Registers the verifier for {forcedTransfer} proofs. Can be called
     ///   once. Reverts with {ZeroVerifierAddress} for the zero address, and
@@ -85,17 +114,21 @@ interface IZetoClawback {
     ///
     ///   Executing a seizure requires two things and nothing else: the
     ///   contract owner's account, because this function is owner-only, and
-    ///   the clawback authority's BabyJubJub private key, because the
+    ///   a clawback authority's BabyJubJub private key, because the
     ///   forced-transfer proof's only authorization is knowledge of the key
-    ///   behind the registered clawback authority public key. There is no
-    ///   third party: the proof carries no authorization hash and no
-    ///   signature, and its public inputs hold no per-seizure nonce and no
-    ///   deadline. Replay is bounded only by the clawback nullifiers that the
-    ///   call records. So whoever holds both the owner account and the
-    ///   clawback authority private key can seize any note that the
-    ///   forced-transfer circuit accepts, at any time.
-    ///   {setClawbackAuthority} is set-once, so only a UUPS upgrade can
-    ///   withdraw that capability.
+    ///   behind the clawback authority public key that `clawbackKeyId`
+    ///   names. There is no third party: the proof carries no authorization
+    ///   hash and no signature, and its public inputs hold no per-seizure
+    ///   nonce and no deadline. Replay is bounded only by the clawback
+    ///   nullifiers that the call records. So whoever holds both the owner
+    ///   account and a clawback authority private key can seize any note
+    ///   bound to that key that the forced-transfer circuit accepts, at any
+    ///   time. Adding a key with {addClawbackAuthority} does not withdraw that
+    ///   capability from an earlier key: `clawbackKeyId` can name any
+    ///   registered key.
+    ///
+    ///   Every new note binds the current key, which can differ from the key
+    ///   that `clawbackKeyId` names.
     ///
     ///   Reverts with {ForcedTransferVerifierNotSet} until a verifier is set,
     ///   with {ClawbackAuthorityNotSet} until a clawback authority is set,
@@ -103,7 +136,7 @@ interface IZetoClawback {
     ///   registered, and with {ClawbackNullifierAlreadySpent} for a note that
     ///   is already spent or seized.
     /// @param clawbackKeyId The ID of the clawback authority key that
-    ///   authorizes the seizure.
+    ///   authorizes the seizure and that the seized notes bind.
     /// @param outputs The new notes. Missing slots are padded with zero.
     /// @param proof The token-specific encoding of the forced-transfer proof
     ///   and the public inputs it publishes.
