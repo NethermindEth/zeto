@@ -53,10 +53,7 @@ import {
   prepareProof as prepareProofForLocked,
   encodeToBytes as encodeToBytesForLocked,
 } from "./lib/anon_zeto_helpers";
-import {
-  prepareProof,
-  encodeToBytes,
-} from "./lib/anon_nullifier_helpers";
+import { prepareProof, encodeToBytes } from "./lib/anon_nullifier_helpers";
 import { deployZeto } from "./lib/deploy";
 import { Zeto_AnonNullifier } from "../typechain-types";
 import smt from "../ignition/modules/test/smt";
@@ -322,6 +319,13 @@ describe("Zeto based fungible token with anonymity using nullifiers without encr
     let aliceUtxo30: UTXO;
     let aliceUtxo70: UTXO;
 
+    function eventNames(result: ContractTransactionReceipt) {
+      return result.logs.map(
+        (l) =>
+          (zeto.interface.parseLog(l) ?? erc20.interface.parseLog(l))?.name,
+      );
+    }
+
     beforeEach(async function () {
       // this.skip();
     });
@@ -362,6 +366,8 @@ describe("Zeto based fungible token with anonymity using nullifiers without encr
         await smtAlice.add(aliceUtxo70.hash, aliceUtxo70.hash);
         await smtBob.add(aliceUtxo30.hash, aliceUtxo30.hash);
         await smtBob.add(aliceUtxo70.hash, aliceUtxo70.hash);
+        // UTXOMint is emitted before the ERC20 is pulled from the depositor.
+        expect(eventNames(result!)).to.deep.equal(["UTXOMint", "Transfer"]);
       });
     });
 
@@ -547,6 +553,8 @@ describe("Zeto based fungible token with anonymity using nullifiers without encr
         await smtAlice.add(withdrawChangesUTXO.hash, withdrawChangesUTXO.hash);
         const events = parseUTXOEvents(zeto, result);
         withdrawEvent = events[1];
+        // UTXOWithdraw is emitted after the ERC20 is paid out.
+        expect(eventNames(result!)).to.deep.equal(["Transfer", "UTXOWithdraw"]);
       });
 
       it("Bob also locally tracks the new UTXOs from the withdraw event inside the SMT", async function () {
@@ -786,9 +794,9 @@ describe("Zeto based fungible token with anonymity using nullifiers without encr
             }
           })
           .filter((p) => p !== null) as ReadonlyArray<{
-            name: string;
-            args: any;
-          }>;
+          name: string;
+          args: any;
+        }>;
         const lockSpent = parsed.find((p) => p.name === "LockSpent");
         const zetoLockSpent = parsed.find((p) => p.name === "ZetoLockSpent");
         expect(lockSpent, "LockSpent event not emitted").to.not.be.undefined;
@@ -913,9 +921,9 @@ describe("Zeto based fungible token with anonymity using nullifiers without encr
             }
           })
           .filter((p) => p !== null) as ReadonlyArray<{
-            name: string;
-            args: any;
-          }>;
+          name: string;
+          args: any;
+        }>;
         const cancelled = parsed.find((p) => p.name === "LockCancelled");
         const zetoCancelled = parsed.find(
           (p) => p.name === "ZetoLockCancelled",
@@ -1159,7 +1167,8 @@ describe("Zeto based fungible token with anonymity using nullifiers without encr
               ethers.ZeroHash,
               "0x",
             ),
-        ).to.be.revertedWithCustomError(zeto, "LockUnauthorized")
+        )
+          .to.be.revertedWithCustomError(zeto, "LockUnauthorized")
           .withArgs(lockId, Bob.ethAddress, Alice.ethAddress);
       });
 

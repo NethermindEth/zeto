@@ -16,7 +16,7 @@
 
 import { buildModule } from "@nomicfoundation/hardhat-ignition/modules";
 import {
-  SmtLibModule,
+  NullifierStorageDeployerModule,
   DepositVerifierModule,
   WithdrawNullifierVerifierModule,
   BatchWithdrawNullifierVerifierModule,
@@ -51,16 +51,10 @@ const VerifierModule = buildModule(
 // {Zeto_AnonNullifier.constructPublicInputs(..., inputsLocked = true)},
 // which emits public inputs as `[inputCommitments, outputCommitments]`
 // — exactly the layout `Groth16Verifier_Anon` expects.
-const LockVerifierModule = buildModule(
-  "Groth16Verifier_Anon",
-  (m) => {
-    const verifier = m.contract(
-      "Groth16Verifier_Anon",
-      [],
-    );
-    return { verifier };
-  },
-);
+const LockVerifierModule = buildModule("Groth16Verifier_Anon", (m) => {
+  const verifier = m.contract("Groth16Verifier_Anon", []);
+  return { verifier };
+});
 
 const BatchVerifierModule = buildModule(
   "Groth16Verifier_AnonNullifierTransferBatch",
@@ -80,17 +74,16 @@ const BatchVerifierModule = buildModule(
 const BatchLockVerifierModule = buildModule(
   "Groth16Verifier_AnonBatch",
   (m) => {
-    const verifier = m.contract(
-      "Groth16Verifier_AnonBatch",
-      [],
-    );
+    const verifier = m.contract("Groth16Verifier_AnonBatch", []);
     return { verifier };
   },
 );
 
 export default buildModule("Zeto_AnonNullifier", (m) => {
   const { zetoLockableLib } = m.useModule(ZetoLockableLibModule);
-  const { smtLib, poseidon2, poseidon3 } = m.useModule(SmtLibModule);
+  const { nullifierStorageDeployer } = m.useModule(
+    NullifierStorageDeployerModule,
+  );
   const { verifier } = m.useModule(VerifierModule);
   const { verifier: lockVerifier } = m.useModule(LockVerifierModule);
   const { verifier: batchVerifier } = m.useModule(BatchVerifierModule);
@@ -111,9 +104,7 @@ export default buildModule("Zeto_AnonNullifier", (m) => {
     batchVerifier,
     batchLockVerifier,
     batchWithdrawVerifier,
-    smtLib,
-    poseidon2,
-    poseidon3,
+    nullifierStorageDeployer,
     zetoLockableLib,
   };
 });
