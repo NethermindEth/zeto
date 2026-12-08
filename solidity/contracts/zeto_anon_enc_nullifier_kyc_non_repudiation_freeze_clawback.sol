@@ -25,6 +25,8 @@ import {Registry} from "./lib/registry.sol";
 import {ZetoCommon} from "./lib/zeto_common.sol";
 import {ZetoFungible, ZetoFungibleStorage} from "./lib/zeto_fungible.sol";
 import {ZetoFungibleClawbackNullifier} from "./lib/zeto_fungible_clawback_nullifier.sol";
+import {ZetoFungibleNullifier} from "./lib/zeto_fungible_nullifier.sol";
+import {ZetoFungiblePausable} from "./lib/zeto_fungible_pausable.sol";
 import {Zeto_AnonNullifier} from "./zeto_anon_nullifier.sol";
 
 /// @title A Zeto fungible token with KYC, non-repudiation, freeze and clawback
@@ -35,7 +37,10 @@ import {Zeto_AnonNullifier} from "./zeto_anon_nullifier.sol";
 ///   compliance tree, and seals a copy of the transaction secrets to both the
 ///   {ArbiterRegistry} arbiter and the clawback authority. Every spend records
 ///   a clawback nullifier through {ZetoFungibleClawbackNullifier}, which also
-///   lets the owner seize notes with {forcedTransfer}.
+///   lets the owner seize notes with {forcedTransfer}. While the owner has
+///   the token paused through {ZetoFungiblePausable}, `transfer`, `deposit`,
+///   and `withdraw` revert, but {forcedTransfer} and the owner's
+///   configuration calls stay open.
 ///
 ///   The linked {KycNonRepudiationFreezeClawbackCodec} library decodes every
 ///   `proof`, assembles the public inputs from it and from the keys and roots
@@ -47,6 +52,7 @@ contract Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback is
     ComplianceRootRegistry,
     ArbiterRegistry,
     ZetoFungibleClawbackNullifier,
+    ZetoFungiblePausable,
     IKycNonRepudiationFreezeClawbackEvents
 {
     /// @dev Thrown by `deposit` when the backing ERC-20 credits this contract
@@ -66,6 +72,7 @@ contract Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback is
         __ZetoAnonNullifier_init(name, symbol, initialOwner, verifiers);
         __Registry_init();
         __ComplianceRootRegistry_init();
+        __ZetoFungiblePausable_init();
     }
 
     function transfer(
@@ -73,8 +80,24 @@ contract Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback is
         uint256[] calldata outputs,
         bytes calldata proof,
         bytes calldata data
-    ) public override(ZetoFungible, ZetoFungibleClawbackNullifier) {
+    )
+        public
+        override(
+            ZetoFungible,
+            ZetoFungibleClawbackNullifier,
+            ZetoFungiblePausable
+        )
+    {
         super.transfer(inputs, outputs, proof, data);
+    }
+
+    function deposit(
+        uint256 amount,
+        uint256[] calldata outputs,
+        bytes calldata proof,
+        bytes calldata data
+    ) public override(ZetoFungible, ZetoFungiblePausable) {
+        super.deposit(amount, outputs, proof, data);
     }
 
     function withdraw(
@@ -83,7 +106,14 @@ contract Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback is
         uint256 output,
         bytes calldata proof,
         bytes calldata data
-    ) public override(ZetoFungible, ZetoFungibleClawbackNullifier) {
+    )
+        public
+        override(
+            ZetoFungible,
+            ZetoFungibleClawbackNullifier,
+            ZetoFungiblePausable
+        )
+    {
         super.withdraw(amount, inputs, output, proof, data);
     }
 
@@ -127,7 +157,7 @@ contract Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback is
     )
         internal
         view
-        override
+        override(ZetoFungible, ZetoFungibleNullifier)
         returns (uint256[] memory pi, Commonlib.Proof memory proofStruct)
     {
         uint256 root;
@@ -203,7 +233,14 @@ contract Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback is
 
     function _doLockTransition(
         IZetoLockableCapability.ZetoCreateLockArgs calldata args
-    ) internal override(ZetoFungible, ZetoFungibleClawbackNullifier) {
+    )
+        internal
+        override(
+            ZetoFungible,
+            ZetoFungibleClawbackNullifier,
+            ZetoFungiblePausable
+        )
+    {
         super._doLockTransition(args);
     }
 
@@ -214,7 +251,14 @@ contract Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback is
         uint256[] calldata outputs,
         bytes calldata proof,
         bytes calldata data
-    ) internal override(ZetoFungible, ZetoFungibleClawbackNullifier) {
+    )
+        internal
+        override(
+            ZetoFungible,
+            ZetoFungibleClawbackNullifier,
+            ZetoFungiblePausable
+        )
+    {
         super._transferLocked(
             lockId,
             lockedInputs,
