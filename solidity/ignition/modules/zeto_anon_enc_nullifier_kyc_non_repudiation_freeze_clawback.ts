@@ -6,10 +6,10 @@ import {
 } from "./lib/deps";
 
 const VerifierModule = buildModule(
-  "Groth16Verifier_AnonEncNullifierKycNonRepudiationEnforced",
+  "Groth16Verifier_AnonEncNullifierKycNonRepudiationFreezeClawback",
   (m) => {
     const verifier = m.contract(
-      "Groth16Verifier_AnonEncNullifierKycNonRepudiationEnforced",
+      "Groth16Verifier_AnonEncNullifierKycNonRepudiationFreezeClawback",
       [],
     );
     return { verifier };
@@ -17,10 +17,10 @@ const VerifierModule = buildModule(
 );
 
 const DepositVerifierModule = buildModule(
-  "Groth16Verifier_DepositKycNonRepudiationEnforced",
+  "Groth16Verifier_DepositKycNonRepudiationFreezeClawback",
   (m) => {
     const verifier = m.contract(
-      "Groth16Verifier_DepositKycNonRepudiationEnforced",
+      "Groth16Verifier_DepositKycNonRepudiationFreezeClawback",
       [],
     );
     return { verifier };
@@ -28,10 +28,10 @@ const DepositVerifierModule = buildModule(
 );
 
 const WithdrawVerifierModule = buildModule(
-  "Groth16Verifier_WithdrawNullifierKycEnforced",
+  "Groth16Verifier_WithdrawNullifierKycNonRepudiationFreezeClawback",
   (m) => {
     const verifier = m.contract(
-      "Groth16Verifier_WithdrawNullifierKycEnforced",
+      "Groth16Verifier_WithdrawNullifierKycNonRepudiationFreezeClawback",
       [],
     );
     return { verifier };
@@ -39,10 +39,10 @@ const WithdrawVerifierModule = buildModule(
 );
 
 const ForcedTransferVerifierModule = buildModule(
-  "Groth16Verifier_ForcedTransferNullifierKycEnforced",
+  "Groth16Verifier_ForcedTransferNullifierKycNonRepudiationFreezeClawback",
   (m) => {
     const verifier = m.contract(
-      "Groth16Verifier_ForcedTransferNullifierKycEnforced",
+      "Groth16Verifier_ForcedTransferNullifierKycNonRepudiationFreezeClawback",
       [],
     );
     return { verifier };

@@ -14,95 +14,116 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-const { expect } = require('chai');
-const { join } = require('path');
-const { wasm: wasm_tester } = require('circom_tester');
-const { bytesToBits, bitsToBytes } = require('../../lib/util');
-const { testKeyPair } = require('./util');
+const { expect } = require("chai");
+const { join } = require("path");
+const { wasm: wasm_tester } = require("circom_tester");
+const { bytesToBits, bitsToBytes } = require("../../lib/util");
+const { testKeyPair } = require("./util");
 
-describe('SHA3_512_bytes circuit tests', () => {
+describe("SHA3_512_bytes circuit tests", () => {
   let circuit;
   before(async function () {
     this.timeout(60000);
-    circuit = await wasm_tester(join(__dirname, '../circuits/sha3_512_bytes.circom'));
+    circuit = await wasm_tester(
+      join(__dirname, "../circuits/sha3_512_bytes.circom"),
+    );
   });
 
-  it('should generate the right sha3 hash', async () => {
+  it("should generate the right sha3 hash", async () => {
     const circuitInputs = {
       inp_bytes: [49, 50],
     };
     const witness = await circuit.calculateWitness(circuitInputs);
     const array = witness.slice(1, 65);
-    const hash = Buffer.from(array.map((x) => Number(x))).toString('hex');
-    expect(hash).to.equal('f235c129089233ce3c9c85f1d1554b9cb21952b27e0765bcbcf75d550dd4d2874e546889da5c44db9c066e05e268f4742d672889ff62fb9cb18a3d1b57f00658');
+    const hash = Buffer.from(array.map((x) => Number(x))).toString("hex");
+    expect(hash).to.equal(
+      "f235c129089233ce3c9c85f1d1554b9cb21952b27e0765bcbcf75d550dd4d2874e546889da5c44db9c066e05e268f4742d672889ff62fb9cb18a3d1b57f00658",
+    );
   });
 });
 
-describe('SHA3_512 (bits) circuit tests', () => {
+describe("SHA3_512 (bits) circuit tests", () => {
   let circuit;
   before(async function () {
     this.timeout(60000);
-    circuit = await wasm_tester(join(__dirname, '../circuits/sha3_bits.circom'));
+    circuit = await wasm_tester(
+      join(__dirname, "../circuits/sha3_bits.circom"),
+    );
   });
 
-  it('should generate the right sha3 hash', async () => {
+  it("should generate the right sha3 hash", async () => {
     const inputBits = bytesToBits([49, 50]);
     const circuitInputs = {
       inp: inputBits,
     };
     const witness = await circuit.calculateWitness(circuitInputs);
     const array = witness.slice(1, 513);
-    const hash = Buffer.from(bitsToBytes(array.map((x) => Number(x)))).toString('hex');
-    expect(hash).to.equal('f235c129089233ce3c9c85f1d1554b9cb21952b27e0765bcbcf75d550dd4d2874e546889da5c44db9c066e05e268f4742d672889ff62fb9cb18a3d1b57f00658');
+    const hash = Buffer.from(bitsToBytes(array.map((x) => Number(x)))).toString(
+      "hex",
+    );
+    expect(hash).to.equal(
+      "f235c129089233ce3c9c85f1d1554b9cb21952b27e0765bcbcf75d550dd4d2874e546889da5c44db9c066e05e268f4742d672889ff62fb9cb18a3d1b57f00658",
+    );
   });
 });
-describe('SHA3_256_bytes circuit tests', () => {
+describe("SHA3_256_bytes circuit tests", () => {
   let circuit;
   before(async function () {
     this.timeout(60000);
-    circuit = await wasm_tester(join(__dirname, '../circuits/sha3_256_bytes_800.circom'));
+    circuit = await wasm_tester(
+      join(__dirname, "../circuits/sha3_256_bytes_800.circom"),
+    );
   });
 
-  it('should generate the right h(ek) = sha3-256(ek), given the ek', async () => {
+  it("should generate the right h(ek) = sha3-256(ek), given the ek", async function () {
+    this.timeout(60000);
     const circuitInputs = {
       inp_bytes: testKeyPair.pk,
     };
     const witness = await circuit.calculateWitness(circuitInputs);
     const array = witness.slice(1, 33);
-    const hash = Buffer.from(array.map((x) => Number(x))).toString('hex');
-    expect(hash).to.equal('5b9337ed21b50041f5325b42ec456df823303a09f07f45163edd010d0072b45c');
+    const hash = Buffer.from(array.map((x) => Number(x))).toString("hex");
+    expect(hash).to.equal(
+      "5b9337ed21b50041f5325b42ec456df823303a09f07f45163edd010d0072b45c",
+    );
 
     const bits = bytesToBits(array.map((x) => Number(x)));
     expect(bits).to.deep.equal(testKeyPair.hpk);
   });
 });
 
-describe('Keccak_512_bytes circuit tests', () => {
+describe("Keccak_512_bytes circuit tests", () => {
   let circuit;
   before(async function () {
     this.timeout(60000);
-    circuit = await wasm_tester(join(__dirname, '../circuits/keccak_bytes.circom'));
+    circuit = await wasm_tester(
+      join(__dirname, "../circuits/keccak_bytes.circom"),
+    );
   });
 
-  it('should generate the right keccak hash', async () => {
+  it("should generate the right keccak hash", async () => {
     const circuitInputs = {
       inp_bytes: [49, 50],
     };
     const witness = await circuit.calculateWitness(circuitInputs);
     const array = witness.slice(1, 65);
-    const hash = Buffer.from(array.map((x) => Number(x))).toString('hex');
-    expect(hash).to.equal('aa42aca73bd7f8a17e987f281422b266e44f0de1615d2d393c620c8c5a2c80b4f06178c8455bf98179603f2f1bcb30b2559f282c799e40533b0665f97a2a706a');
+    const hash = Buffer.from(array.map((x) => Number(x))).toString("hex");
+    expect(hash).to.equal(
+      "aa42aca73bd7f8a17e987f281422b266e44f0de1615d2d393c620c8c5a2c80b4f06178c8455bf98179603f2f1bcb30b2559f282c799e40533b0665f97a2a706a",
+    );
   });
 });
 
-describe('Unpack bytes circuit tests', () => {
+describe("Unpack bytes circuit tests", () => {
   let circuit;
   before(async function () {
     this.timeout(60000);
-    circuit = await wasm_tester(join(__dirname, '../circuits/unpack_bytes.circom'));
+    circuit = await wasm_tester(
+      join(__dirname, "../circuits/unpack_bytes.circom"),
+    );
   });
 
-  it('test bytesToBits() is equivalent to the UnpackBytes circuit', async () => {
+  it("test bytesToBits() is equivalent to the UnpackBytes circuit", async () => {
     const bytes = [49, 50];
     const circuitInputs = {
       bytes,
@@ -114,14 +135,16 @@ describe('Unpack bytes circuit tests', () => {
   });
 });
 
-describe('Pack bytes circuit tests', () => {
+describe("Pack bytes circuit tests", () => {
   let circuit;
   before(async function () {
     this.timeout(60000);
-    circuit = await wasm_tester(join(__dirname, '../circuits/pack_bytes.circom'));
+    circuit = await wasm_tester(
+      join(__dirname, "../circuits/pack_bytes.circom"),
+    );
   });
 
-  it('test bitToBytes() is equivalent to the PackBits circuit', async () => {
+  it("test bitToBytes() is equivalent to the PackBits circuit", async () => {
     const bits = [1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0];
     const circuitInputs = {
       bits,
@@ -133,15 +156,15 @@ describe('Pack bytes circuit tests', () => {
   });
 });
 
-describe('bitsToBytes and bytesToBits functions', () => {
-  it('should convert bits to bytes and back to bits', () => {
+describe("bitsToBytes and bytesToBits functions", () => {
+  it("should convert bits to bytes and back to bits", () => {
     const bits = [1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0];
     const bytes = bitsToBytes(bits);
     const backToBits = bytesToBits(bytes);
     expect(backToBits).to.deep.equal(bits);
   });
 
-  it('should convert bytes to bits and back to bytes', () => {
+  it("should convert bytes to bits and back to bytes", () => {
     const bytes = [49, 50];
     const bits = bytesToBits(bytes);
     const backToBytes = bitsToBytes(bits);

@@ -21,8 +21,8 @@ include "../node_modules/circomlib/circuits/comparators.circom";
 //
 // When to apply:
 //   Apply to every externally-supplied public key before it enters an ECDH or
-//   commitment-hash computation — specifically: enforcerPublicKey, arbiterPublicKey,
-//   and outputOwnerPublicKeys[i].
+//   commitment-hash computation — specifically: clawbackAuthorityPublicKey,
+//   arbiterPublicKey, and outputOwnerPublicKeys[i].
 //
 // When not to apply:
 //   Keys produced in-circuit via BabyPbk() are always on-curve by construction;

@@ -16,10 +16,10 @@
 //
 //   cd zkp/circuits && npm i
 //   export CIRCUITS_ROOT=<path> PROVING_KEYS_ROOT=<path> PTAU_DOWNLOAD_PATH=<path>
-//   npm run gen -- -c anon_enc_nullifier_kyc_non_repudiation_enforced
-//   npm run gen -- -c deposit_kyc_non_repudiation_enforced
-//   npm run gen -- -c withdraw_nullifier_kyc_enforced
-//   npm run gen -- -c forced_transfer_nullifier_kyc_enforced
+//   npm run gen -- -c anon_enc_nullifier_kyc_non_repudiation_freeze_clawback
+//   npm run gen -- -c deposit_kyc_non_repudiation_freeze_clawback
+//   npm run gen -- -c withdraw_nullifier_kyc_non_repudiation_freeze_clawback
+//   npm run gen -- -c forced_transfer_nullifier_kyc_non_repudiation_freeze_clawback
 //
 // Then run:  CIRCUITS_ROOT=<path> PROVING_KEYS_ROOT=<path> npx hardhat test test/zeto_anon_enc_nullifier_kyc_non_repudiation_freeze_clawback.ts
 
@@ -27,36 +27,38 @@ import { artifacts, ethers, upgrades } from "hardhat";
 import { Signer, BigNumberish, AbiCoder } from "ethers";
 import { expect } from "chai";
 import {
-  loadCircuit,
   poseidonDecrypt,
-  encodeProof,
   Poseidon,
   newEncryptionNonce,
   kycHash,
 } from "zeto-js";
-import { groth16 } from "snarkjs";
 import {
   genKeypair,
   formatPrivKeyForBabyJub,
   genEcdhSharedKey,
   stringifyBigInts,
-  Keypair,
 } from "maci-crypto";
-import {
-  Merkletree,
-  InMemoryDB,
-  str2Bytes,
-  ZERO_HASH,
-} from "@iden3/js-merkletree";
+import { Merkletree, InMemoryDB, str2Bytes } from "@iden3/js-merkletree";
 import {
   UTXO,
   User,
   newUser,
-  newUTXO,
+  newClawbackUTXO,
   newNullifier,
+  computeClawbackNullifier,
   ZERO_UTXO,
 } from "./lib/utils";
-import { loadProvingKeys } from "./utils";
+import {
+  ProveResult,
+  complianceProof,
+  generateProof,
+  kycProof,
+  proveDeposit,
+  proveForcedTransfer,
+  proveTransfer,
+  proveWithdraw,
+  utxoProof,
+} from "./utils";
 import { deployZeto } from "./lib/deploy";
 import { deployFungible } from "../scripts/deploy_upgradeable";
 import { getLinkedContractFactory } from "../scripts/lib/common";
@@ -81,8 +83,9 @@ const SMT_HEIGHT_UTXO = 32;
 const SMT_HEIGHT_IDENTITY = 20;
 const SMT_HEIGHT_COMPLIANCE = 20;
 
-// The domain tag the circuits above hash into every clawback nullifier.
-const CLAWBACK_DOMAIN_TAG =
+// The domain tag the prototype circuits hashed into every clawback nullifier.
+// The token must never record a nullifier under it.
+const PROTOTYPE_DOMAIN_TAG =
   21455947405572920533869930548514094044543253524099188107381343679564123236615n;
 
 const PROOF_TUPLE = "tuple(uint256[2] pA, uint256[2][2] pB, uint256[2] pC)";
@@ -131,29 +134,6 @@ async function addComplianceLeaf(
     poseidonHash2([pubKey[0], pubKey[1]]),
     poseidonHash3([pubKey[0], pubKey[1], status]),
   );
-}
-
-async function smtProof(smt: Merkletree, key: BigInt) {
-  const p = await smt.generateCircomVerifierProof(key, ZERO_HASH);
-  return { siblings: p.siblings.map((s) => s.bigInt()), root: p.root.bigInt() };
-}
-
-const kycProof = (smt: Merkletree, pubKey: BigInt[]) =>
-  smtProof(smt, kycHash(pubKey));
-
-const complianceProof = (smt: Merkletree, pubKey: BigInt[]) =>
-  smtProof(smt, poseidonHash2([pubKey[0], pubKey[1]]));
-
-const utxoProof = (smt: Merkletree, hash: BigInt) => smtProof(smt, hash);
-
-function computeClawbackNullifier(
-  ecdhPrivKey: BigInt,
-  counterpartyPubKey: BigInt[],
-  commitment: BigInt,
-): BigInt {
-  const shared = genEcdhSharedKey(ecdhPrivKey, counterpartyPubKey);
-  const k0 = poseidonHash2([shared[0], shared[1]]);
-  return poseidonHash3([commitment, k0, CLAWBACK_DOMAIN_TAG]);
 }
 
 /** Track UTXO hashes in multiple local SMTs (mirrors on-chain insertions). */
@@ -270,333 +250,6 @@ function encodeForcedTransferProof(
       proof,
     ],
   );
-}
-
-// ── proof generators ──
-
-interface ProveResult {
-  nullifiers?: BigInt[];
-  ownerNullifiers?: BigInt[];
-  clawbackNullifiers: BigInt[];
-  outputCommitments: BigInt[];
-  utxosRoot?: BigInt;
-  enabledInputs?: number[];
-  encryptionNonce: BigNumberish;
-  ecdhPublicKey: BigNumberish[];
-  encRecv?: BigNumberish[];
-  encArb?: BigNumberish[];
-  encClawback: BigNumberish[];
-  changeCommitment?: BigInt;
-  encodedProof: object;
-}
-
-async function generateProof(circuitName: string, witness: object) {
-  const circuit = await loadCircuit(circuitName);
-  const { provingKeyFile } = loadProvingKeys(circuitName);
-  const wtnsBin = await circuit.calculateWTNSBin(witness, true);
-  const { proof, publicSignals } = (await groth16.prove(
-    provingKeyFile,
-    wtnsBin,
-  )) as {
-    proof: BigNumberish[];
-    publicSignals: BigNumberish[];
-  };
-  return { encodedProof: encodeProof(proof), publicSignals };
-}
-
-async function proveTransfer(
-  sender: User,
-  inputs: UTXO[],
-  outputs: UTXO[],
-  outputOwners: User[],
-  utxoSmt: Merkletree,
-  kycSmt: Merkletree,
-  compSmt: Merkletree,
-  arbiter: User,
-  clawbackAuthority: User,
-  ephKp: Keypair,
-): Promise<ProveResult> {
-  const inputCommitments = inputs.map((u) => u.hash);
-  const nullifiers = inputs.map((u) =>
-    u.hash === 0n
-      ? ({ hash: 0n, value: 0, salt: 0n } as UTXO)
-      : newNullifier(u, sender),
-  );
-  const clawbackNullifiers = inputCommitments.map((c) =>
-    c === 0n
-      ? (0n as BigInt)
-      : computeClawbackNullifier(
-          sender.babyJubPrivateKey,
-          clawbackAuthority.babyJubPublicKey,
-          c,
-        ),
-  );
-  const encryptionNonce = newEncryptionNonce() as BigNumberish;
-
-  const actors = [sender, ...outputOwners];
-  const kycProofs = await Promise.all(
-    actors.map((a) => kycProof(kycSmt, a.babyJubPublicKey)),
-  );
-  const compProofs = await Promise.all(
-    actors.map((a) => complianceProof(compSmt, a.babyJubPublicKey)),
-  );
-  const utxoProofs = await Promise.all(
-    inputCommitments.map((c) => utxoProof(utxoSmt, c)),
-  );
-
-  const { encodedProof, publicSignals } = await generateProof(
-    "anon_enc_nullifier_kyc_non_repudiation_enforced",
-    {
-      ownerNullifiers: nullifiers.map((n) => n.hash),
-      enforcementNullifiers: clawbackNullifiers,
-      inputCommitments,
-      inputValues: inputs.map((u) => BigInt(u.value || 0)),
-      inputSalts: inputs.map((u) => u.salt || 0n),
-      inputOwnerPrivateKey: sender.formattedPrivateKey,
-      utxosRoot: utxoProofs[0].root,
-      utxosMerkleProof: utxoProofs.map((p) => p.siblings),
-      enabledInputs: nullifiers.map((n) => (n.hash !== 0n ? 1 : 0)),
-      identitiesRoot: kycProofs[0].root,
-      identitiesMerkleProof: kycProofs.map((p) => p.siblings),
-      complianceRoot: compProofs[0].root,
-      complianceMerkleProof: compProofs.map((p) => p.siblings),
-      outputCommitments: outputs.map((u) => u.hash),
-      outputValues: outputs.map((u) => BigInt(u.value || 0)),
-      outputSalts: outputs.map((u) => u.salt || 0n),
-      outputOwnerPublicKeys: outputOwners.map((o) => o.babyJubPublicKey),
-      arbiterPublicKey: arbiter.babyJubPublicKey,
-      enforcerPublicKey: clawbackAuthority.babyJubPublicKey,
-      ...stringifyBigInts({
-        encryptionNonce,
-        ecdhPrivateKey: formatPrivKeyForBabyJub(ephKp.privKey),
-      }),
-    },
-  );
-
-  return {
-    nullifiers: nullifiers.map((n) => n.hash),
-    clawbackNullifiers,
-    outputCommitments: outputs.map((u) => u.hash),
-    utxosRoot: utxoProofs[0].root,
-    encryptionNonce,
-    ecdhPublicKey: publicSignals.slice(0, 2),
-    encRecv: publicSignals.slice(2, 10),
-    encArb: publicSignals.slice(10, 26),
-    encClawback: publicSignals.slice(26, 42),
-    encodedProof,
-  };
-}
-
-async function proveDeposit(
-  outputs: UTXO[],
-  outputOwners: User[],
-  kycSmt: Merkletree,
-  compSmt: Merkletree,
-  arbiter: User,
-  clawbackAuthority: User,
-  ephKp: Keypair,
-): Promise<ProveResult> {
-  const encryptionNonce = newEncryptionNonce() as BigNumberish;
-  const kycProofs = await Promise.all(
-    outputOwners.map((o) => kycProof(kycSmt, o.babyJubPublicKey)),
-  );
-  const compProofs = await Promise.all(
-    outputOwners.map((o) => complianceProof(compSmt, o.babyJubPublicKey)),
-  );
-
-  const { encodedProof, publicSignals } = await generateProof(
-    "deposit_kyc_non_repudiation_enforced",
-    {
-      outputCommitments: outputs.map((u) => u.hash),
-      outputValues: outputs.map((u) => BigInt(u.value || 0)),
-      outputSalts: outputs.map((u) => u.salt || 0n),
-      outputOwnerPublicKeys: outputOwners.map((o) => o.babyJubPublicKey),
-      identitiesRoot: kycProofs[0].root,
-      identitiesMerkleProof: kycProofs.map((p) => p.siblings),
-      complianceRoot: compProofs[0].root,
-      complianceMerkleProof: compProofs.map((p) => p.siblings),
-      arbiterPublicKey: arbiter.babyJubPublicKey,
-      enforcerPublicKey: clawbackAuthority.babyJubPublicKey,
-      ...stringifyBigInts({
-        encryptionNonce,
-        ecdhPrivateKey: formatPrivKeyForBabyJub(ephKp.privKey),
-      }),
-    },
-  );
-
-  // publicSignals[0] = amount (circuit output "out")
-  return {
-    clawbackNullifiers: [],
-    outputCommitments: outputs.map((u) => u.hash),
-    encryptionNonce,
-    ecdhPublicKey: publicSignals.slice(1, 3),
-    encRecv: publicSignals.slice(3, 11),
-    encArb: publicSignals.slice(11, 27),
-    encClawback: publicSignals.slice(27, 43),
-    encodedProof,
-  };
-}
-
-async function proveWithdraw(
-  sender: User,
-  inputs: UTXO[],
-  changeOutput: UTXO,
-  amount: number,
-  utxoSmt: Merkletree,
-  kycSmt: Merkletree,
-  compSmt: Merkletree,
-  arbiter: User,
-  clawbackAuthority: User,
-  ephKp: Keypair,
-  // The address the contract will pay the ERC-20 to. It is a bound public
-  // signal, so a proof is only usable by the account that submits as this
-  // recipient. Defaults to the sender, who is the usual withdrawer.
-  recipient?: string,
-): Promise<ProveResult> {
-  const inputCommitments = inputs.map((u) => u.hash);
-  const ownerNullifiers = inputs.map((u) => newNullifier(u, sender).hash);
-  const clawbackNullifiers = inputCommitments.map((c) =>
-    computeClawbackNullifier(
-      sender.babyJubPrivateKey,
-      clawbackAuthority.babyJubPublicKey,
-      c,
-    ),
-  );
-  const encryptionNonce = newEncryptionNonce() as BigNumberish;
-
-  // KYC/compliance: [sender, changeOutputOwner] — change always returns to sender
-  const actors = [sender, sender];
-  const kycProofs = await Promise.all(
-    actors.map((a) => kycProof(kycSmt, a.babyJubPublicKey)),
-  );
-  const compProofs = await Promise.all(
-    actors.map((a) => complianceProof(compSmt, a.babyJubPublicKey)),
-  );
-  const utxoProofs = await Promise.all(
-    inputCommitments.map((c) => utxoProof(utxoSmt, c)),
-  );
-
-  const { encodedProof, publicSignals } = await generateProof(
-    "withdraw_nullifier_kyc_enforced",
-    {
-      amount,
-      ownerNullifiers,
-      enforcementNullifiers: clawbackNullifiers,
-      outputCommitments: [changeOutput.hash],
-      utxosRoot: utxoProofs[0].root,
-      identitiesRoot: kycProofs[0].root,
-      complianceRoot: compProofs[0].root,
-      enabledInputs: ownerNullifiers.map((n) => (n !== 0n ? 1 : 0)),
-      arbiterPublicKey: arbiter.babyJubPublicKey,
-      enforcerPublicKey: clawbackAuthority.babyJubPublicKey,
-      recipient: BigInt(recipient ?? sender.ethAddress),
-      inputCommitments,
-      inputValues: inputs.map((u) => BigInt(u.value || 0)),
-      inputSalts: inputs.map((u) => u.salt || 0n),
-      inputOwnerPrivateKey: sender.formattedPrivateKey,
-      utxosMerkleProof: utxoProofs.map((p) => p.siblings),
-      identitiesMerkleProof: kycProofs.map((p) => p.siblings),
-      complianceMerkleProof: compProofs.map((p) => p.siblings),
-      outputValues: [BigInt(changeOutput.value || 0)],
-      outputSalts: [changeOutput.salt || 0n],
-      outputOwnerPublicKeys: [sender.babyJubPublicKey],
-      ...stringifyBigInts({
-        encryptionNonce,
-        ecdhPrivateKey: formatPrivKeyForBabyJub(ephKp.privKey),
-      }),
-    },
-  );
-
-  return {
-    ownerNullifiers,
-    clawbackNullifiers,
-    outputCommitments: [changeOutput.hash],
-    changeCommitment: changeOutput.hash,
-    utxosRoot: utxoProofs[0].root,
-    encryptionNonce,
-    ecdhPublicKey: publicSignals.slice(0, 2),
-    encArb: publicSignals.slice(2, 18), // 16 elements (14-element plaintext)
-    encClawback: publicSignals.slice(18, 34), // 16 elements (14-element plaintext)
-    encodedProof,
-  };
-}
-
-async function proveForcedTransfer(
-  seizedOwner: User,
-  inputs: UTXO[],
-  outputs: UTXO[],
-  outputOwners: User[],
-  utxoSmt: Merkletree,
-  kycSmt: Merkletree,
-  compSmt: Merkletree,
-  arbiter: User,
-  clawbackAuthority: User,
-  ephKp: Keypair,
-): Promise<ProveResult> {
-  const inputCommitments = inputs.map((u) => u.hash);
-  const clawbackNullifiers = inputCommitments.map((c) =>
-    computeClawbackNullifier(
-      clawbackAuthority.babyJubPrivateKey,
-      seizedOwner.babyJubPublicKey,
-      c,
-    ),
-  );
-  const enabledInputs = inputCommitments.map((c) => (c !== 0n ? 1 : 0));
-  const encryptionNonce = newEncryptionNonce() as BigNumberish;
-
-  // KYC/compliance: [seizedOwner, ...outputOwners]
-  const actors = [seizedOwner, ...outputOwners];
-  const kycProofs = await Promise.all(
-    actors.map((a) => kycProof(kycSmt, a.babyJubPublicKey)),
-  );
-  const compProofs = await Promise.all(
-    actors.map((a) => complianceProof(compSmt, a.babyJubPublicKey)),
-  );
-  const utxoProofs = await Promise.all(
-    inputCommitments.map((c) => utxoProof(utxoSmt, c)),
-  );
-
-  const { encodedProof, publicSignals } = await generateProof(
-    "forced_transfer_nullifier_kyc_enforced",
-    {
-      enforcementNullifiers: clawbackNullifiers,
-      outputCommitments: outputs.map((u) => u.hash),
-      utxosRoot: utxoProofs[0].root,
-      identitiesRoot: kycProofs[0].root,
-      complianceRoot: compProofs[0].root,
-      enabledInputs,
-      enforcerPublicKey: clawbackAuthority.babyJubPublicKey,
-      arbiterPublicKey: arbiter.babyJubPublicKey,
-      inputCommitments,
-      inputValues: inputs.map((u) => BigInt(u.value || 0)),
-      inputSalts: inputs.map((u) => u.salt || 0n),
-      seizedOwnerPublicKey: seizedOwner.babyJubPublicKey,
-      enforcerPrivateKey: clawbackAuthority.formattedPrivateKey,
-      utxosMerkleProof: utxoProofs.map((p) => p.siblings),
-      identitiesMerkleProof: kycProofs.map((p) => p.siblings),
-      complianceMerkleProof: compProofs.map((p) => p.siblings),
-      outputValues: outputs.map((u) => BigInt(u.value || 0)),
-      outputSalts: outputs.map((u) => u.salt || 0n),
-      outputOwnerPublicKeys: outputOwners.map((o) => o.babyJubPublicKey),
-      ...stringifyBigInts({
-        encryptionNonce,
-        ecdhPrivateKey: formatPrivKeyForBabyJub(ephKp.privKey),
-      }),
-    },
-  );
-
-  return {
-    clawbackNullifiers,
-    outputCommitments: outputs.map((u) => u.hash),
-    enabledInputs,
-    utxosRoot: utxoProofs[0].root,
-    encryptionNonce,
-    ecdhPublicKey: publicSignals.slice(0, 2),
-    encRecv: publicSignals.slice(2, 10),
-    encArb: publicSignals.slice(10, 26),
-    encClawback: publicSignals.slice(26, 42),
-    encodedProof,
-  };
 }
 
 // ── helpers for decrypting from proof output signals ──
@@ -1156,8 +809,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
   describe("deposit", function () {
     it("deposits ERC-20 into two UTXOs; both authorities decrypt the deposit event's ciphertext", async function () {
       this.timeout(600000);
-      const utxo30 = newUTXO(30, Alice);
-      const utxo70 = newUTXO(70, Alice);
+      const utxo30 = newClawbackUTXO(30, Alice, ClawbackAuthority);
+      const utxo70 = newClawbackUTXO(70, Alice, ClawbackAuthority);
 
       await (await erc20.connect(deployer).mint(Alice.ethAddress, 100)).wait();
       await (
@@ -1249,15 +902,15 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("transfers Alice→Bob; all three ciphertext streams decryptable; both nullifier types marked", async function () {
       this.timeout(600000);
-      const utxo30 = newUTXO(30, Alice);
-      const utxo70 = newUTXO(70, Alice);
+      const utxo30 = newClawbackUTXO(30, Alice, ClawbackAuthority);
+      const utxo70 = newClawbackUTXO(70, Alice, ClawbackAuthority);
       await (
         await zeto.connect(deployer).mint([utxo30.hash, utxo70.hash], "0x")
       ).wait();
       await trackUtxos([smtAlice, smtBob], utxo30, utxo70);
 
-      utxoBob50 = newUTXO(50, Bob);
-      utxoAliceChange50 = newUTXO(50, Alice);
+      utxoBob50 = newClawbackUTXO(50, Bob, ClawbackAuthority);
+      utxoAliceChange50 = newClawbackUTXO(50, Alice, ClawbackAuthority);
       const ephKp = genKeypair();
 
       const tp = await proveTransfer(
@@ -1348,6 +1001,29 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
           transferClawbackNullifiers[0],
         ),
       ).to.be.true;
+
+      // The verified proof published each note's nullifier under the clawback
+      // domain tag, and nothing under the prototype's tag was recorded.
+      const shared = genEcdhSharedKey(
+        Alice.babyJubPrivateKey,
+        ClawbackAuthority.babyJubPublicKey,
+      );
+      for (const [i, note] of [utxo30, utxo70].entries()) {
+        expect(transferClawbackNullifiers[i]).to.equal(
+          computeClawbackNullifier(
+            Alice.babyJubPrivateKey,
+            ClawbackAuthority.babyJubPublicKey,
+            note.hash,
+          ),
+        );
+        const prototypeNullifier = poseidonHash3([
+          note.hash,
+          poseidonHash2([shared[0], shared[1]]),
+          PROTOTYPE_DOMAIN_TAG,
+        ]);
+        expect(await zeto.clawbackNullifierSpent(prototypeNullifier)).to.be
+          .false;
+      }
     });
   });
 
@@ -1356,8 +1032,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
   describe("withdraw", function () {
     it("partial withdrawal; both authorities decrypt the withdraw event's ciphertext; both nullifier types marked", async function () {
       this.timeout(600000);
-      const utxo40 = newUTXO(40, Alice);
-      const utxo60 = newUTXO(60, Alice);
+      const utxo40 = newClawbackUTXO(40, Alice, ClawbackAuthority);
+      const utxo60 = newClawbackUTXO(60, Alice, ClawbackAuthority);
       await (
         await zeto.connect(deployer).mint([utxo40.hash, utxo60.hash], "0x")
       ).wait();
@@ -1365,7 +1041,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       // `mint` backs the notes with no ERC-20, so fund the payout here.
       await (await erc20.connect(deployer).mint(zeto.target, 80)).wait();
 
-      const changeUtxo = newUTXO(20, Alice); // withdraw 80, keep 20
+      const changeUtxo = newClawbackUTXO(20, Alice, ClawbackAuthority); // withdraw 80, keep 20
       const ephKp = genKeypair();
       const wp = await proveWithdraw(
         Alice,
@@ -1460,8 +1136,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
     let seizedOwnerNullifiers: BigInt[];
 
     it("setup: mint UTXOs for Alice (who will be frozen)", async function () {
-      seizedUtxo1 = newUTXO(25, Alice);
-      seizedUtxo2 = newUTXO(75, Alice);
+      seizedUtxo1 = newClawbackUTXO(25, Alice, ClawbackAuthority);
+      seizedUtxo2 = newClawbackUTXO(75, Alice, ClawbackAuthority);
       await (
         await zeto
           .connect(deployer)
@@ -1485,7 +1161,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("seize: forcedTransfer redirects Alice's UTXOs to Bob; only clawback nullifiers marked", async function () {
       this.timeout(600000);
-      const seizureOutput = newUTXO(100, Bob);
+      const seizureOutput = newClawbackUTXO(100, Bob, ClawbackAuthority);
       const ephKp = genKeypair();
 
       const fp = await proveForcedTransfer(
@@ -1578,7 +1254,10 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       const tp = await proveTransfer(
         Alice,
         [seizedUtxo1, seizedUtxo2],
-        [newUTXO(25, Bob), newUTXO(75, Bob)],
+        [
+          newClawbackUTXO(25, Bob, ClawbackAuthority),
+          newClawbackUTXO(75, Bob, ClawbackAuthority),
+        ],
         [Bob, Bob],
         smtAlice,
         smtKyc,
@@ -1639,12 +1318,12 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       await (
         await zeto.connect(deployer).setComplianceRoot(activeRoot, "0x")
       ).wait();
-      const u1 = newUTXO(10, Alice);
-      const u2 = newUTXO(90, Alice);
+      const u1 = newClawbackUTXO(10, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(90, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
-      const out1 = newUTXO(10, Bob);
-      const out2 = newUTXO(90, Bob);
+      const out1 = newClawbackUTXO(10, Bob, ClawbackAuthority);
+      const out2 = newClawbackUTXO(90, Bob, ClawbackAuthority);
       const tp = await proveTransfer(
         Alice,
         [u1, u2],
@@ -1689,7 +1368,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       const fp = await proveForcedTransfer(
         Alice,
         [u1, u2],
-        [newUTXO(100, Charlie), ZERO_UTXO],
+        [newClawbackUTXO(100, Charlie, ClawbackAuthority), ZERO_UTXO],
         [Charlie, Charlie],
         smtAlice,
         smtKyc,
@@ -1812,15 +1491,18 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
   describe("KYC gating", function () {
     it("transfer fails at circuit level if sender is not KYC-registered", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(50, Stranger);
-      const u2 = newUTXO(50, Stranger);
+      const u1 = newClawbackUTXO(50, Stranger, ClawbackAuthority);
+      const u2 = newClawbackUTXO(50, Stranger, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       await expectCircuitReject(() =>
         proveTransfer(
           Stranger,
           [u1, u2],
-          [newUTXO(50, Alice), newUTXO(50, Alice)],
+          [
+            newClawbackUTXO(50, Alice, ClawbackAuthority),
+            newClawbackUTXO(50, Alice, ClawbackAuthority),
+          ],
           [Alice, Alice],
           smtAlice,
           smtKyc,
@@ -1834,15 +1516,18 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("transfer fails at circuit level if recipient is not KYC-registered", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(50, Alice);
-      const u2 = newUTXO(50, Alice);
+      const u1 = newClawbackUTXO(50, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(50, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       await expectCircuitReject(() =>
         proveTransfer(
           Alice,
           [u1, u2],
-          [newUTXO(50, Stranger), newUTXO(50, Alice)],
+          [
+            newClawbackUTXO(50, Stranger, ClawbackAuthority),
+            newClawbackUTXO(50, Alice, ClawbackAuthority),
+          ],
           [Stranger, Alice],
           smtAlice,
           smtKyc,
@@ -1858,7 +1543,10 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       this.timeout(600000);
       await expectCircuitReject(() =>
         proveDeposit(
-          [newUTXO(50, Stranger), newUTXO(50, Stranger)],
+          [
+            newClawbackUTXO(50, Stranger, ClawbackAuthority),
+            newClawbackUTXO(50, Stranger, ClawbackAuthority),
+          ],
           [Stranger, Stranger],
           smtKyc,
           smtCompAllActive,
@@ -1875,15 +1563,18 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
   describe("compliance gating", function () {
     it("transfer fails at circuit level if sender is FROZEN", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(50, Alice);
-      const u2 = newUTXO(50, Alice);
+      const u1 = newClawbackUTXO(50, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(50, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       await expectCircuitReject(() =>
         proveTransfer(
           Alice,
           [u1, u2],
-          [newUTXO(50, Bob), newUTXO(50, Alice)],
+          [
+            newClawbackUTXO(50, Bob, ClawbackAuthority),
+            newClawbackUTXO(50, Alice, ClawbackAuthority),
+          ],
           [Bob, Alice],
           smtAlice,
           smtKyc,
@@ -1897,15 +1588,18 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("transfer fails at circuit level if recipient is FROZEN", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(50, Alice);
-      const u2 = newUTXO(50, Alice);
+      const u1 = newClawbackUTXO(50, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(50, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       await expectCircuitReject(() =>
         proveTransfer(
           Alice,
           [u1, u2],
-          [newUTXO(50, Bob), newUTXO(50, Alice)],
+          [
+            newClawbackUTXO(50, Bob, ClawbackAuthority),
+            newClawbackUTXO(50, Alice, ClawbackAuthority),
+          ],
           [Bob, Alice],
           smtAlice,
           smtKyc,
@@ -1919,15 +1613,15 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("withdraw fails at circuit level if sender is FROZEN", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(40, Alice);
-      const u2 = newUTXO(60, Alice);
+      const u1 = newClawbackUTXO(40, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(60, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       await expectCircuitReject(() =>
         proveWithdraw(
           Alice,
           [u1, u2],
-          newUTXO(20, Alice),
+          newClawbackUTXO(20, Alice, ClawbackAuthority),
           80,
           smtAlice,
           smtKyc,
@@ -1943,7 +1637,10 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       this.timeout(600000);
       await expectCircuitReject(() =>
         proveDeposit(
-          [newUTXO(50, Bob), newUTXO(50, Bob)],
+          [
+            newClawbackUTXO(50, Bob, ClawbackAuthority),
+            newClawbackUTXO(50, Bob, ClawbackAuthority),
+          ],
           [Bob, Bob],
           smtKyc,
           smtCompBobFrozen,
@@ -1960,8 +1657,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
   describe("value conservation", function () {
     it("deposit fails on-chain when amount != sum(outputValues)", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(40, Alice);
-      const u2 = newUTXO(50, Alice);
+      const u1 = newClawbackUTXO(40, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(50, Alice, ClawbackAuthority);
 
       // Generate proof normally — circuit output `out` = 90
       const ephKp = genKeypair();
@@ -2007,15 +1704,15 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
   describe("forced transfer edge cases", function () {
     it("forced transfer fails at circuit level with inputs from two different owners", async function () {
       this.timeout(600000);
-      const aliceUtxo = newUTXO(50, Alice);
-      const bobUtxo = newUTXO(50, Bob);
+      const aliceUtxo = newClawbackUTXO(50, Alice, ClawbackAuthority);
+      const bobUtxo = newClawbackUTXO(50, Bob, ClawbackAuthority);
       await mintAndTrack([aliceUtxo, bobUtxo]);
 
       await expectCircuitReject(() =>
         proveForcedTransfer(
           Alice,
           [aliceUtxo, bobUtxo],
-          [newUTXO(100, Charlie), ZERO_UTXO],
+          [newClawbackUTXO(100, Charlie, ClawbackAuthority), ZERO_UTXO],
           [Charlie, Charlie],
           smtAlice,
           smtKyc,
@@ -2029,8 +1726,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("forced transfer succeeds with change back to the same FROZEN owner", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(25, Alice);
-      const u2 = newUTXO(75, Alice);
+      const u1 = newClawbackUTXO(25, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(75, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       // Ensure on-chain compliance root is Alice-frozen
@@ -2041,8 +1738,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         await zeto.connect(deployer).setComplianceRoot(frozenRoot, "0x")
       ).wait();
 
-      const seizureOut = newUTXO(80, Bob);
-      const changeOut = newUTXO(20, Alice);
+      const seizureOut = newClawbackUTXO(80, Bob, ClawbackAuthority);
+      const changeOut = newClawbackUTXO(20, Alice, ClawbackAuthority);
       const ephKp = genKeypair();
 
       const fp = await proveForcedTransfer(
@@ -2100,8 +1797,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("forced transfer succeeds with full-balance seizure (zero-change slot with [0,0] key)", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(40, Alice);
-      const u2 = newUTXO(60, Alice);
+      const u1 = newClawbackUTXO(40, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(60, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       // Ensure on-chain compliance root is Alice-frozen
@@ -2112,7 +1809,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         await zeto.connect(deployer).setComplianceRoot(frozenRoot, "0x")
       ).wait();
 
-      const seizureOutput = newUTXO(100, Bob);
+      const seizureOutput = newClawbackUTXO(100, Bob, ClawbackAuthority);
       const ephKp = genKeypair();
 
       // Build proof manually to inject [0,0] as the zero-slot owner key
@@ -2143,21 +1840,22 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       );
 
       const { encodedProof, publicSignals } = await generateProof(
-        "forced_transfer_nullifier_kyc_enforced",
+        "forced_transfer_nullifier_kyc_non_repudiation_freeze_clawback",
         {
-          enforcementNullifiers: clawbackNullifiers,
+          clawbackNullifiers,
           outputCommitments: [seizureOutput.hash, 0n],
           utxosRoot: utxoProofs[0].root,
           identitiesRoot: kycProofs[0].root,
           complianceRoot: compProofs[0].root,
           enabledInputs,
-          enforcerPublicKey: ClawbackAuthority.babyJubPublicKey,
+          seizureAuthorityPublicKey: ClawbackAuthority.babyJubPublicKey,
           arbiterPublicKey: Arbiter.babyJubPublicKey,
+          clawbackAuthorityPublicKey: ClawbackAuthority.babyJubPublicKey,
           inputCommitments,
           inputValues: [u1, u2].map((u) => BigInt(u.value || 0)),
           inputSalts: [u1, u2].map((u) => u.salt || 0n),
           seizedOwnerPublicKey: Alice.babyJubPublicKey,
-          enforcerPrivateKey: ClawbackAuthority.formattedPrivateKey,
+          seizureAuthorityPrivateKey: ClawbackAuthority.formattedPrivateKey,
           utxosMerkleProof: utxoProofs.map((p) => p.siblings),
           identitiesMerkleProof: kycProofs.map((p) => p.siblings),
           complianceMerkleProof: compProofs.map((p) => p.siblings),
@@ -2217,8 +1915,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("forced transfer fails at circuit level when output goes to a FROZEN non-seized party", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(50, Alice);
-      const u2 = newUTXO(50, Alice);
+      const u1 = newClawbackUTXO(50, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(50, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       // Both Alice and Bob frozen
@@ -2248,7 +1946,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         proveForcedTransfer(
           Alice,
           [u1, u2],
-          [newUTXO(100, Bob), ZERO_UTXO],
+          [newClawbackUTXO(100, Bob, ClawbackAuthority), ZERO_UTXO],
           [Bob, Bob],
           smtAlice,
           smtKyc,
@@ -2266,8 +1964,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
   describe("stale root rejection", function () {
     it("transfer fails on-chain with stale compliance root", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(30, Alice);
-      const u2 = newUTXO(70, Alice);
+      const u1 = newClawbackUTXO(30, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(70, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       // Generate proof against current (all-active) compliance root
@@ -2275,7 +1973,10 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       const tp = await proveTransfer(
         Alice,
         [u1, u2],
-        [newUTXO(50, Bob), newUTXO(50, Alice)],
+        [
+          newClawbackUTXO(50, Bob, ClawbackAuthority),
+          newClawbackUTXO(50, Alice, ClawbackAuthority),
+        ],
         [Bob, Alice],
         smtAlice,
         smtKyc,
@@ -2338,15 +2039,18 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("transfer is refused when the proof names a root the tree never held", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(30, Alice);
-      const u2 = newUTXO(70, Alice);
+      const u1 = newClawbackUTXO(30, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(70, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       const ephKp = genKeypair();
       const tp = await proveTransfer(
         Alice,
         [u1, u2],
-        [newUTXO(50, Bob), newUTXO(50, Alice)],
+        [
+          newClawbackUTXO(50, Bob, ClawbackAuthority),
+          newClawbackUTXO(50, Alice, ClawbackAuthority),
+        ],
         [Bob, Alice],
         smtAlice,
         smtKyc,
@@ -2379,15 +2083,15 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("withdraw is refused when the proof names a root the tree never held", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(40, Alice);
-      const u2 = newUTXO(60, Alice);
+      const u1 = newClawbackUTXO(40, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(60, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       const ephKp = genKeypair();
       const wp = await proveWithdraw(
         Alice,
         [u1, u2],
-        newUTXO(20, Alice),
+        newClawbackUTXO(20, Alice, ClawbackAuthority),
         80,
         smtAlice,
         smtKyc,
@@ -2426,14 +2130,17 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
   describe("disabled-slot gating", function () {
     it("transfer with one zero input and one zero output succeeds (padding slots skipped)", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(100, Alice);
+      const u1 = newClawbackUTXO(100, Alice, ClawbackAuthority);
       await mintAndTrack([u1]);
 
       const ephKp = genKeypair();
       const tp = await proveTransfer(
         Alice,
         [u1, ZERO_UTXO],
-        [newUTXO(50, Bob), newUTXO(50, Alice)],
+        [
+          newClawbackUTXO(50, Bob, ClawbackAuthority),
+          newClawbackUTXO(50, Alice, ClawbackAuthority),
+        ],
         [Bob, Alice],
         smtAlice,
         smtKyc,
@@ -2641,16 +2348,259 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
     });
   });
 
+  // ── clawback key binding ──
+
+  describe("clawback key binding", function () {
+    // Every note a proof creates binds the clawback key the token injects.
+    // Each case proves the same operation twice: once with its new notes and
+    // its clawback key public input set to a key the token never registered,
+    // which the verifier refuses, and once under the registered key, which
+    // succeeds. The cases show that the token injects its registered key. The
+    // witness tests show that the circuits bind every new note to that input.
+    let Other: User;
+
+    before(async function () {
+      Other = await newUser((await ethers.getSigners())[9]);
+    });
+
+    it("deposit refuses a proof made under an unregistered clawback key", async function () {
+      this.timeout(600000);
+      await (await erc20.connect(deployer).mint(Alice.ethAddress, 100)).wait();
+      await (
+        await erc20.connect(Alice.signer).approve(zeto.target, 100)
+      ).wait();
+
+      const deposit = async (authority: User) => {
+        const outputs = [
+          newClawbackUTXO(60, Alice, authority),
+          newClawbackUTXO(40, Alice, authority),
+        ];
+        const dp = await proveDeposit(
+          outputs,
+          [Alice, Alice],
+          smtKyc,
+          smtCompAllActive,
+          Arbiter,
+          authority,
+          genKeypair(),
+        );
+        const submit = () =>
+          zeto
+            .connect(Alice.signer)
+            .deposit(
+              100,
+              dp.outputCommitments,
+              encodeDepositProof(
+                dp.encryptionNonce,
+                dp.ecdhPublicKey,
+                dp.encRecv!,
+                dp.encArb!,
+                dp.encClawback,
+                dp.encodedProof,
+              ),
+              "0x",
+            );
+        return { outputs, submit };
+      };
+
+      await expect(
+        (await deposit(Other)).submit(),
+      ).to.be.revertedWithCustomError(zeto, "InvalidProof");
+
+      const honest = await deposit(ClawbackAuthority);
+      await (await honest.submit()).wait();
+      await trackUtxos([smtAlice, smtBob], ...honest.outputs);
+    });
+
+    it("transfer refuses a proof made under an unregistered clawback key", async function () {
+      this.timeout(600000);
+      const transfer = async (authority: User) => {
+        const inputs = [
+          newClawbackUTXO(30, Alice, authority),
+          newClawbackUTXO(70, Alice, authority),
+        ];
+        await mintAndTrack(inputs);
+        const outputs = [
+          newClawbackUTXO(50, Bob, authority),
+          newClawbackUTXO(50, Alice, authority),
+        ];
+        const tp = await proveTransfer(
+          Alice,
+          inputs,
+          outputs,
+          [Bob, Alice],
+          smtAlice,
+          smtKyc,
+          smtCompAllActive,
+          Arbiter,
+          authority,
+          genKeypair(),
+        );
+        const submit = () =>
+          zeto
+            .connect(Alice.signer)
+            .transfer(
+              tp.nullifiers!,
+              tp.outputCommitments,
+              encodeTransferProof(
+                tp.utxosRoot!,
+                tp.clawbackNullifiers,
+                tp.encryptionNonce,
+                tp.ecdhPublicKey,
+                tp.encRecv!,
+                tp.encArb!,
+                tp.encClawback,
+                tp.encodedProof,
+              ),
+              "0x",
+            );
+        return { outputs, submit };
+      };
+
+      await expect(
+        (await transfer(Other)).submit(),
+      ).to.be.revertedWithCustomError(zeto, "InvalidProof");
+
+      const honest = await transfer(ClawbackAuthority);
+      await (await honest.submit()).wait();
+      await trackUtxos([smtAlice, smtBob], ...honest.outputs);
+    });
+
+    it("withdraw refuses a proof made under an unregistered clawback key", async function () {
+      this.timeout(600000);
+      // `mint` backs the notes with no ERC-20, so fund the payout here.
+      await (await erc20.connect(deployer).mint(zeto.target, 80)).wait();
+
+      const withdraw = async (authority: User) => {
+        const inputs = [
+          newClawbackUTXO(40, Alice, authority),
+          newClawbackUTXO(60, Alice, authority),
+        ];
+        await mintAndTrack(inputs);
+        const change = newClawbackUTXO(20, Alice, authority);
+        const wp = await proveWithdraw(
+          Alice,
+          inputs,
+          change,
+          80,
+          smtAlice,
+          smtKyc,
+          smtCompAllActive,
+          Arbiter,
+          authority,
+          genKeypair(),
+        );
+        const submit = () =>
+          zeto
+            .connect(Alice.signer)
+            .withdraw(
+              80,
+              wp.ownerNullifiers!,
+              wp.changeCommitment,
+              encodeWithdrawProof(
+                wp.utxosRoot!,
+                wp.clawbackNullifiers,
+                wp.encryptionNonce,
+                wp.ecdhPublicKey,
+                wp.encArb!,
+                wp.encClawback,
+                wp.encodedProof,
+              ),
+              "0x",
+            );
+        return { change, submit };
+      };
+
+      await expect(
+        (await withdraw(Other)).submit(),
+      ).to.be.revertedWithCustomError(zeto, "InvalidProof");
+
+      const honest = await withdraw(ClawbackAuthority);
+      await (await honest.submit()).wait();
+      await trackUtxos([smtAlice, smtBob], honest.change);
+    });
+
+    it("forcedTransfer refuses a proof whose new notes bind an unregistered clawback key", async function () {
+      this.timeout(600000);
+      const frozenRoot = (
+        await complianceProof(smtCompAliceFrozen, Alice.babyJubPublicKey)
+      ).root;
+      await (
+        await zeto.connect(deployer).setComplianceRoot(frozenRoot, "0x")
+      ).wait();
+
+      // The registered authority seizes in both proofs, so only the key the
+      // new note binds differs.
+      const seize = async (current: User) => {
+        const seized = [
+          newClawbackUTXO(50, Alice, ClawbackAuthority),
+          newClawbackUTXO(50, Alice, ClawbackAuthority),
+        ];
+        await mintAndTrack(seized);
+        const output = newClawbackUTXO(100, Charlie, current);
+        const fp = await proveForcedTransfer(
+          Alice,
+          seized,
+          [output, ZERO_UTXO],
+          [Charlie, Charlie],
+          smtAlice,
+          smtKyc,
+          smtCompAliceFrozen,
+          Arbiter,
+          ClawbackAuthority,
+          genKeypair(),
+          current,
+        );
+        const submit = () =>
+          zeto
+            .connect(deployer)
+            .forcedTransfer(
+              CLAWBACK_KEY_ID,
+              fp.outputCommitments,
+              encodeForcedTransferProof(
+                fp.clawbackNullifiers,
+                fp.utxosRoot!,
+                fp.enabledInputs!,
+                fp.encryptionNonce,
+                fp.ecdhPublicKey,
+                fp.encRecv!,
+                fp.encArb!,
+                fp.encClawback,
+                fp.encodedProof,
+              ),
+              "0x",
+            );
+        return { output, submit };
+      };
+
+      await expect((await seize(Other)).submit()).to.be.revertedWithCustomError(
+        zeto,
+        "InvalidProof",
+      );
+
+      const honest = await seize(ClawbackAuthority);
+      await (await honest.submit()).wait();
+      await trackUtxos([smtAlice, smtBob], honest.output);
+
+      const activeRoot = (
+        await complianceProof(smtCompAllActive, Alice.babyJubPublicKey)
+      ).root;
+      await (
+        await zeto.connect(deployer).setComplianceRoot(activeRoot, "0x")
+      ).wait();
+    });
+  });
+
   // ── forced transfer access control ──
 
   describe("forced transfer access control", function () {
     it("the forced-transfer circuit rejects a clawback private key that does not match the public key", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(50, Alice);
-      const u2 = newUTXO(50, Alice);
+      const u1 = newClawbackUTXO(50, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(50, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
-      // FakeClawbackAuthority: different private key → BabyPbk(fakePriv) != enforcerPublicKey → constraint fails
+      // FakeClawbackAuthority: different private key → BabyPbk(fakePriv) != seizureAuthorityPublicKey → constraint fails
       const FakeClawbackAuthority = await newUser(
         (await ethers.getSigners())[9],
       );
@@ -2667,7 +2617,7 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         const enabledInputs = inputCommitments.map((c) => (c !== 0n ? 1 : 0));
         const encryptionNonce = newEncryptionNonce() as BigNumberish;
         const ephKp = genKeypair();
-        const out1 = newUTXO(100, Charlie);
+        const out1 = newClawbackUTXO(100, Charlie, ClawbackAuthority);
 
         const actors = [Alice, Charlie, Charlie];
         const kycProofs = await Promise.all(
@@ -2682,42 +2632,44 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
           inputCommitments.map((c) => utxoProof(smtAlice, c)),
         );
 
-        await generateProof("forced_transfer_nullifier_kyc_enforced", {
-          enforcementNullifiers: clawbackNullifiers,
-          outputCommitments: [out1.hash, ZERO_UTXO.hash],
-          utxosRoot: utxoProofs[0].root,
-          identitiesRoot: kycProofs[0].root,
-          complianceRoot: compProofs[0].root,
-          enabledInputs,
-          enforcerPublicKey: ClawbackAuthority.babyJubPublicKey, // real on-chain clawback authority key
-          arbiterPublicKey: Arbiter.babyJubPublicKey,
-          inputCommitments,
-          inputValues: [u1, u2].map((u) => BigInt(u.value || 0)),
-          inputSalts: [u1, u2].map((u) => u.salt || 0n),
-          seizedOwnerPublicKey: Alice.babyJubPublicKey,
-          enforcerPrivateKey: FakeClawbackAuthority.formattedPrivateKey, // WRONG key
-          utxosMerkleProof: utxoProofs.map((p) => p.siblings),
-          identitiesMerkleProof: kycProofs.map((p) => p.siblings),
-          complianceMerkleProof: compProofs.map((p) => p.siblings),
-          outputValues: [BigInt(out1.value || 0), 0n],
-          outputSalts: [out1.salt || 0n, 0n],
-          outputOwnerPublicKeys: [
-            Charlie.babyJubPublicKey,
-            Charlie.babyJubPublicKey,
-          ],
-          ...stringifyBigInts({
-            encryptionNonce,
-            ecdhPrivateKey: formatPrivKeyForBabyJub(ephKp.privKey),
-          }),
-        });
+        await generateProof(
+          "forced_transfer_nullifier_kyc_non_repudiation_freeze_clawback",
+          {
+            clawbackNullifiers,
+            outputCommitments: [out1.hash, ZERO_UTXO.hash],
+            utxosRoot: utxoProofs[0].root,
+            identitiesRoot: kycProofs[0].root,
+            complianceRoot: compProofs[0].root,
+            enabledInputs,
+            seizureAuthorityPublicKey: ClawbackAuthority.babyJubPublicKey, // real on-chain clawback authority key
+            arbiterPublicKey: Arbiter.babyJubPublicKey,
+            clawbackAuthorityPublicKey: ClawbackAuthority.babyJubPublicKey,
+            inputCommitments,
+            inputValues: [u1, u2].map((u) => BigInt(u.value || 0)),
+            inputSalts: [u1, u2].map((u) => u.salt || 0n),
+            seizedOwnerPublicKey: Alice.babyJubPublicKey,
+            seizureAuthorityPrivateKey:
+              FakeClawbackAuthority.formattedPrivateKey, // WRONG key
+            utxosMerkleProof: utxoProofs.map((p) => p.siblings),
+            identitiesMerkleProof: kycProofs.map((p) => p.siblings),
+            complianceMerkleProof: compProofs.map((p) => p.siblings),
+            outputValues: [BigInt(out1.value || 0), 0n],
+            outputSalts: [out1.salt || 0n, 0n],
+            outputOwnerPublicKeys: [
+              Charlie.babyJubPublicKey,
+              Charlie.babyJubPublicKey,
+            ],
+            ...stringifyBigInts({
+              encryptionNonce,
+              ecdhPrivateKey: formatPrivKeyForBabyJub(ephKp.privKey),
+            }),
+          },
+        );
       });
     });
 
     it("forcedTransfer rejects a proof made under a key other than the registered clawback authority", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(50, Alice);
-      const u2 = newUTXO(50, Alice);
-      await mintAndTrack([u1, u2]);
       const frozenRoot = (
         await complianceProof(smtCompAliceFrozen, Alice.babyJubPublicKey)
       ).root;
@@ -2725,13 +2677,19 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         await zeto.connect(deployer).setComplianceRoot(frozenRoot, "0x")
       ).wait();
 
-      // Each proof is valid for the key it is made under. The token injects
-      // the registered key, so only a proof under that key verifies.
+      // Each proof is valid for the key it is made under: the seized notes and
+      // the new note all bind that key. The token injects the registered key,
+      // so only a proof under that key verifies.
       const seize = async (authority: User) => {
-        const output = newUTXO(100, Charlie);
+        const seized = [
+          newClawbackUTXO(50, Alice, authority),
+          newClawbackUTXO(50, Alice, authority),
+        ];
+        await mintAndTrack(seized);
+        const output = newClawbackUTXO(100, Charlie, authority);
         const fp = await proveForcedTransfer(
           Alice,
-          [u1, u2],
+          seized,
           [output, ZERO_UTXO],
           [Charlie, Charlie],
           smtAlice,
@@ -2920,8 +2878,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         await zeto.connect(deployer).setComplianceRoot(activeRoot, "0x")
       ).wait();
 
-      const u1 = newUTXO(60, Alice);
-      const u2 = newUTXO(40, Alice);
+      const u1 = newClawbackUTXO(60, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(40, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       // 1. Spend both notes honestly. Both nullifier families are now marked.
@@ -2929,7 +2887,10 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       const honest = await proveTransfer(
         Alice,
         [u1, u2],
-        [newUTXO(60, Bob), newUTXO(40, Alice)],
+        [
+          newClawbackUTXO(60, Bob, ClawbackAuthority),
+          newClawbackUTXO(40, Alice, ClawbackAuthority),
+        ],
         [Bob, Alice],
         smtAlice,
         smtKyc,
@@ -2968,8 +2929,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       expect(await zeto.clawbackNullifierSpent(clawbackN[0])).to.be.true;
 
       // 2. Build a second genuine proof spending the very same notes again.
-      const stolen1 = newUTXO(60, Bob);
-      const stolen2 = newUTXO(40, Bob);
+      const stolen1 = newClawbackUTXO(60, Bob, ClawbackAuthority);
+      const stolen2 = newClawbackUTXO(40, Bob, ClawbackAuthority);
       const ephKp2 = genKeypair();
       const replay = await proveTransfer(
         Alice,
@@ -3078,8 +3039,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("a reentrant ERC-20 callback cannot redeem the same note twice", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(60, Alice);
-      const u2 = newUTXO(40, Alice);
+      const u1 = newClawbackUTXO(60, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(40, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       // Full withdrawal: the change slot is zero, so the nested call inserts no
@@ -3192,8 +3153,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         smt: emptySmt,
       } = await deployTokenBackedBy(empty.target, "reentrancy-empty");
 
-      const u1 = newUTXO(50, Alice);
-      const u2 = newUTXO(50, Alice);
+      const u1 = newClawbackUTXO(50, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(50, Alice, ClawbackAuthority);
       await mintInto(emptyZeto, emptyOwner, [emptySmt], [u1, u2]);
 
       const ephKp = genKeypair();
@@ -3243,11 +3204,11 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("a partial withdrawal with a change note still succeeds", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(70, Alice);
-      const u2 = newUTXO(30, Alice);
+      const u1 = newClawbackUTXO(70, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(30, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
-      const changeUtxo = newUTXO(25, Alice);
+      const changeUtxo = newClawbackUTXO(25, Alice, ClawbackAuthority);
       const ephKp = genKeypair();
       const wp = await proveWithdraw(
         Alice,
@@ -3303,12 +3264,12 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("verifies a transfer proof without recording any nullifier", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(35, Alice);
-      const u2 = newUTXO(65, Alice);
+      const u1 = newClawbackUTXO(35, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(65, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
-      const out1 = newUTXO(65, Bob);
-      const out2 = newUTXO(35, Alice);
+      const out1 = newClawbackUTXO(65, Bob, ClawbackAuthority);
+      const out2 = newClawbackUTXO(35, Alice, ClawbackAuthority);
       const tp = await proveTransfer(
         Alice,
         [u1, u2],
@@ -3392,11 +3353,11 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
         .to.emit(token, "ArbiterUpdated")
         .withArgs(NewArbiter.babyJubPublicKey, 2);
 
-      const u1 = newUTXO(60, Alice);
-      const u2 = newUTXO(40, Alice);
+      const u1 = newClawbackUTXO(60, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(40, Alice, ClawbackAuthority);
       await mintInto(token, owner, [smt], [u1, u2]);
-      const toBob = newUTXO(70, Bob);
-      aliceChange = newUTXO(30, Alice);
+      const toBob = newClawbackUTXO(70, Bob, ClawbackAuthority);
+      aliceChange = newClawbackUTXO(30, Alice, ClawbackAuthority);
       const submit = (tp: ProveResult) =>
         token
           .connect(Alice.signer)
@@ -3523,7 +3484,10 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
       const tp = await proveTransfer(
         Alice,
         [aliceChange, ZERO_UTXO],
-        [newUTXO(10, Bob), newUTXO(20, Alice)],
+        [
+          newClawbackUTXO(10, Bob, ClawbackAuthority),
+          newClawbackUTXO(20, Alice, ClawbackAuthority),
+        ],
         [Bob, Alice],
         smt,
         smtKyc,
@@ -3566,8 +3530,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
     /** Build a genuine 2-output deposit proof summing to `amount`. */
     async function depositProofFor(amount: number) {
       const half = amount / 2;
-      const o1 = newUTXO(half, Alice);
-      const o2 = newUTXO(amount - half, Alice);
+      const o1 = newClawbackUTXO(half, Alice, ClawbackAuthority);
+      const o2 = newClawbackUTXO(amount - half, Alice, ClawbackAuthority);
       const ephKp = genKeypair();
       const dp = await proveDeposit(
         [o1, o2],
@@ -3741,8 +3705,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("another submitter cannot front-run a pending withdrawal", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(35, Alice);
-      const u2 = newUTXO(65, Alice);
+      const u1 = newClawbackUTXO(35, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(65, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       // Alice builds a withdrawal for herself, as she would before broadcasting.
@@ -3799,8 +3763,8 @@ describe("Zeto_AnonEncNullifierKycNonRepudiationFreezeClawback: KYC, compliance,
 
     it("a withdrawal bound to a third party is only usable by that party", async function () {
       this.timeout(600000);
-      const u1 = newUTXO(20, Alice);
-      const u2 = newUTXO(30, Alice);
+      const u1 = newClawbackUTXO(20, Alice, ClawbackAuthority);
+      const u2 = newClawbackUTXO(30, Alice, ClawbackAuthority);
       await mintAndTrack([u1, u2]);
 
       // Alice binds the payout to Bob; only Bob may execute it.

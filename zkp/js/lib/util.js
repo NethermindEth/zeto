@@ -14,12 +14,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-const { genRandomSalt, genEcdhSharedKey } = require('maci-crypto');
-const { poseidon4: poseidon, poseidon3, poseidon2 } = require('poseidon-lite');
-const { solidityPackedKeccak256 } = require('ethers');
-const { createHash, randomBytes } = require('crypto');
-const { Base8, mulPointEscalar } = require('@zk-kit/baby-jubjub');
-const ff = require('ffjavascript');
+const { genRandomSalt, genEcdhSharedKey } = require("maci-crypto");
+const { poseidon4: poseidon, poseidon3, poseidon2 } = require("poseidon-lite");
+const { solidityPackedKeccak256 } = require("ethers");
+const { createHash, randomBytes } = require("crypto");
+const { Base8, mulPointEscalar } = require("@zk-kit/baby-jubjub");
+const ff = require("ffjavascript");
 
 function newSalt() {
   return genRandomSalt();
@@ -28,14 +28,16 @@ function newSalt() {
 // per the encryption scheme in ../circuits/lib/encrypt.circom,
 // the nonce must not be larger than 2^128
 function newEncryptionNonce() {
-  const hex = randomBytes(16).toString('hex');
+  const hex = randomBytes(16).toString("hex");
   const nonce = BigInt(`0x${hex}`);
   return nonce;
 }
 
-const two128 = BigInt('340282366920938463463374607431768211456');
+const two128 = BigInt("340282366920938463463374607431768211456");
 // Field modulus for BN254
-const F = BigInt('21888242871839275222246405745257275088548364400416034343698204186575808495617');
+const F = BigInt(
+  "21888242871839275222246405745257275088548364400416034343698204186575808495617",
+);
 
 // Implements the encryption and decryption functions using Poseidon hash
 // as described: https://drive.google.com/file/d/1EVrP3DzoGbmzkRmYnyEDcIQcXVU7GlOd/view
@@ -111,10 +113,22 @@ function poseidonDecrypt(ciphertext, key, nonce, length) {
   // If length > 3, check if the last (3 - (l mod 3)) elements of the message are 0
   if (length > 3) {
     if (length % 3 === 2) {
-      checkEqual(message[message.length - 1], 0n, 'The last element of the message must be 0');
+      checkEqual(
+        message[message.length - 1],
+        0n,
+        "The last element of the message must be 0",
+      );
     } else if (length % 3 === 1) {
-      checkEqual(message[message.length - 1], 0n, 'The last element of the message must be 0');
-      checkEqual(message[message.length - 2], 0n, 'The second to last element of the message must be 0');
+      checkEqual(
+        message[message.length - 1],
+        0n,
+        "The last element of the message must be 0",
+      );
+      checkEqual(
+        message[message.length - 2],
+        0n,
+        "The second to last element of the message must be 0",
+      );
     }
   }
 
@@ -122,7 +136,11 @@ function poseidonDecrypt(ciphertext, key, nonce, length) {
   state = poseidon(state, 4);
 
   // Check the last ciphertext element
-  checkEqual(ciphertext[ciphertext.length - 1], state[1], 'The last ciphertext element must match the second item of the permuted state');
+  checkEqual(
+    ciphertext[ciphertext.length - 1],
+    state[1],
+    "The last ciphertext element must match the second item of the permuted state",
+  );
 
   return message.slice(0, length);
 }
@@ -146,24 +164,24 @@ function addMod(a, b) {
 
 function validateInputs(msg, key, nonce, length) {
   if (!Array.isArray(msg)) {
-    throw new Error('The message must be an array');
+    throw new Error("The message must be an array");
   }
   for (let i = 0; i < msg.length; i += 1) {
-    if (typeof msg[i] !== 'bigint') {
-      throw new Error('Each message element must be a BigInt');
+    if (typeof msg[i] !== "bigint") {
+      throw new Error("Each message element must be a BigInt");
     }
   }
   if (key.length !== 2) {
-    throw new Error('The key must be an array of two elements');
+    throw new Error("The key must be an array of two elements");
   }
-  if (typeof key[0] !== 'bigint' || typeof key[1] !== 'bigint') {
-    throw new Error('The key must be an array of two BigInts');
+  if (typeof key[0] !== "bigint" || typeof key[1] !== "bigint") {
+    throw new Error("The key must be an array of two BigInts");
   }
-  if (typeof nonce !== 'bigint') {
-    throw new Error('The nonce must be a BigInt');
+  if (typeof nonce !== "bigint") {
+    throw new Error("The nonce must be a BigInt");
   }
   if (length && length < 1) {
-    throw new Error('The length must be at least 1');
+    throw new Error("The length must be at least 1");
   }
 }
 
@@ -191,15 +209,15 @@ function getProofHash(encodedProof) {
     BigInt(encodedProof.pC[0]),
     BigInt(encodedProof.pC[1]),
   ];
-  const hash = solidityPackedKeccak256(['uint[8]'], [flat]);
+  const hash = solidityPackedKeccak256(["uint[8]"], [flat]);
   return hash;
 }
 
 function tokenUriHash(tokenUri) {
-  const hash = createHash('sha256').update(tokenUri).digest('hex');
+  const hash = createHash("sha256").update(tokenUri).digest("hex");
   // to fit the result within the range of the Finite Field used in the poseidon hash,
   // use 253 bit long numbers. we need to remove the most significant three bits.
-  return BigInt.asUintN(253, '0x' + hash);
+  return BigInt.asUintN(253, "0x" + hash);
 }
 
 function kycHash(bjjPublicKey) {
@@ -207,29 +225,23 @@ function kycHash(bjjPublicKey) {
   return hash;
 }
 
-// The domain separator baked into the enforcement-nullifier circuit, and the
-// preimage it is derived from. `zkp/circuits/lib/enforcement-nullifier.circom`
+// The domain separator baked into the clawback-nullifier circuit, and the
+// preimage it is derived from. `zkp/circuits/lib/clawback-nullifier.circom`
 // pins the same value as a literal because circom cannot compute keccak256;
 // keeping the preimage next to it lets a caller check the two agree.
-const ENFORCEMENT_NULLIFIER_DOMAIN_TAG_PREIMAGE =
-  'zeto.enforcement.nullifier.v1';
-const ENFORCEMENT_NULLIFIER_DOMAIN_TAG = BigInt(
-  '21455947405572920533869930548514094044543253524099188107381343679564123236615',
+const CLAWBACK_NULLIFIER_DOMAIN_TAG_PREIMAGE = "zeto.clawback.nullifier.v1";
+const CLAWBACK_NULLIFIER_DOMAIN_TAG = BigInt(
+  "16061739113060448803664589954734134963025560987479404322158183839232123072393",
 );
 
-// Computes the enforcement nullifier for a commitment, as
-// `zkp/circuits/lib/enforcement-nullifier.circom` constrains it. A client must
-// compute this value to spend a note under an enforced token, so it is library
-// surface rather than test scaffolding.
-//
-// `ecdhPrivKey` and `counterpartyPubKey` are the two halves of one Diffie-Hellman
-// pair: the owner spending with the enforcer's public key and the enforcer
-// seizing with the owner's public key derive the same shared secret, and
-// therefore the same nullifier.
-function enforcementNullifier(ecdhPrivKey, counterpartyPubKey, commitment) {
+// Computes the clawback nullifier for a commitment, as
+// `zkp/circuits/lib/clawback-nullifier.circom` constrains it. The owner
+// spending with the clawback authority's public key and the authority seizing
+// with the owner's public key derive the same value.
+function clawbackNullifier(ecdhPrivKey, counterpartyPubKey, commitment) {
   const shared = genEcdhSharedKey(ecdhPrivKey, counterpartyPubKey);
   const k0 = poseidon2([shared[0], shared[1]]);
-  return poseidon3([commitment, k0, ENFORCEMENT_NULLIFIER_DOMAIN_TAG]);
+  return poseidon3([commitment, k0, CLAWBACK_NULLIFIER_DOMAIN_TAG]);
 }
 
 // the bit array is assumed to be in the Little Endian format
@@ -282,11 +294,25 @@ function publicKeyFromSeed(seed) {
 function recoverMlKemCiphertextBytes(ciphertextAsNumbers) {
   const cBytes = [];
   for (let i = 0; i < 24; i++) {
-    const bytes = bitsToBytes(ciphertextAsNumbers[i].toString(2).padStart(248, '0').split('').map(Number).reverse());
+    const bytes = bitsToBytes(
+      ciphertextAsNumbers[i]
+        .toString(2)
+        .padStart(248, "0")
+        .split("")
+        .map(Number)
+        .reverse(),
+    );
     cBytes.push(...bytes);
   }
   // The last number is 192 bits, so we need to handle it separately
-  const lastBytes = bitsToBytes(ciphertextAsNumbers[24].toString(2).padStart(192, '0').split('').map(Number).reverse());
+  const lastBytes = bitsToBytes(
+    ciphertextAsNumbers[24]
+      .toString(2)
+      .padStart(192, "0")
+      .split("")
+      .map(Number)
+      .reverse(),
+  );
   cBytes.push(...lastBytes);
   return Buffer.from(cBytes);
 }
@@ -300,9 +326,9 @@ module.exports = {
   getProofHash,
   tokenUriHash,
   kycHash,
-  enforcementNullifier,
-  ENFORCEMENT_NULLIFIER_DOMAIN_TAG,
-  ENFORCEMENT_NULLIFIER_DOMAIN_TAG_PREIMAGE,
+  clawbackNullifier,
+  CLAWBACK_NULLIFIER_DOMAIN_TAG,
+  CLAWBACK_NULLIFIER_DOMAIN_TAG_PREIMAGE,
   bitsToBytes,
   bytesToBits,
   publicKeyFromSeed,
